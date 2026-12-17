@@ -14,6 +14,7 @@ import { ledgerDirection } from "../lib/reconcile-core.ts";
 import type { Check, RestApi } from "../lib/reconcile-types.ts";
 import type { Row } from "../lib/types.ts";
 import { tmpRun } from "./export-mock.ts";
+import { ADMIN_LEGACY } from "./reconcile-fixture.ts";
 
 type Mem = Record<string, Row[]>;
 
@@ -48,9 +49,9 @@ function memRest(mem: Mem, opts: { boom?: string } = {}): RestApi {
 
 function baseMem(): Mem {
   return {
-    users: [{ id: "u1" }, { id: "u2" }],
+    users: [{ id: "u1", role: "admin" }, { id: "u2", role: "creator" }],
     legacy_user_map: [
-      { legacy_user_id: "leg-1", user_id: "u1" },
+      { legacy_user_id: ADMIN_LEGACY, user_id: "u1" },
       { legacy_user_id: "leg-2", user_id: "u2" },
     ],
     wallets: [
@@ -74,7 +75,7 @@ function writeMiniExport(run: ReturnType<typeof tmpRun>["run"], mem: Mem): void 
   };
   for (const t of TABLES) {
     if (t.pg === "otp_rate_limits") continue;
-    if (t.pg === "users") put("users", [{ $id: "r1", userId: "leg-1" }, { $id: "r2", userId: "leg-2" }]);
+    if (t.pg === "users") put("users", [{ $id: "r1", userId: ADMIN_LEGACY }, { $id: "r2", userId: "leg-2" }]);
     else if (t.pg === "wallets") put("wallets", [{ $id: "a", balance: 0, pendingBalance: 0 }, { $id: "b", balance: 5000, pendingBalance: 0 }]);
     else if (t.pg === "campaign_briefs") {
       put("campaign_briefs", []);
@@ -84,12 +85,12 @@ function writeMiniExport(run: ReturnType<typeof tmpRun>["run"], mem: Mem): void 
       put(t.sources[0], rows);
     }
   }
-  fs.writeFileSync(run.p("export", "auth", "users.jsonl"), [{ $id: "leg-1" }, { $id: "leg-2" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  fs.writeFileSync(run.p("export", "auth", "users.jsonl"), [{ $id: ADMIN_LEGACY }, { $id: "leg-2" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
   const appwriteTotals = Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.rows]));
   fs.writeFileSync(run.p("export", "manifest.json"), JSON.stringify({ tables, appwriteTotals, authUsers: 2, authUsersTotal: 2, complete: true }));
 }
 
-async function go(mem: Mem, o: { failOnWarn?: boolean; boom?: string; exportMem?: Mem } = {}) {
+async function go(mem: Mem, o: { failOnWarn?: boolean; boom?: string; exportMem?: Mem; allowReject?: string[]; cutover?: boolean } = {}) {
   const t = tmpRun();
   writeMiniExport(t.run, o.exportMem ?? mem);
   const res = await runReconcile({
@@ -97,9 +98,9 @@ async function go(mem: Mem, o: { failOnWarn?: boolean; boom?: string; exportMem?
     kind: "test",
     targetName: "local",
     db: restDb(memRest(mem, { boom: o.boom })),
-    cutover: false,
+    cutover: o.cutover ?? false,
     failOnWarn: o.failOnWarn ?? false,
-    allowReject: [],
+    allowReject: o.allowReject ?? [],
     rejectsScope: "auto",
     allowedHosts: ["127.0.0.1"],
     signedCheck: false,
@@ -125,6 +126,7 @@ test("REST dalam memori: cek yang didukung PASS; f/h/k SKIPPED dihitung WARN; GO
         "i-cutover-preflight": "PASS",
         "j-rejects": "PASS",
         "k-health": "SKIP",
+        "l-content": "PASS",
       },
     );
     assert.equal(res.exitCode, 0);
@@ -177,6 +179,50 @@ test("REST dalam memori: baris hilang di target, escrow berbeda, user tanpa wall
     assert.equal(by("a-rows").status, "FAIL", "transactions sumber 1, target 2");
   } finally {
     cleanup();
+  }
+});
+
+test("REST dalam memori (R1-S1): l-content menangkap amount berbeda; A4 admin lain", async () => {
+  const src = baseMem();
+  src.orders = [{ id: "or1", amount: 100, status: "escrow" }];
+  const bad = baseMem();
+  bad.orders = [{ id: "or1", amount: 1100, status: "escrow" }];
+  bad.users[1].role = "admin";
+  const { res, by, cleanup } = await go(bad, { exportMem: src });
+  try {
+    assert.equal(res.exitCode, 1);
+    const t = (by("l-content").items ?? []).join("\n");
+    assert.match(t, /SELISIH orders or1: amount sumber=100 target=1100/);
+    assert.match(t, /SELISIH A4: admin di luar allowlist: leg-2/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("REST dalam memori (R1-T1): reject id yang masih termuat tak menutup baris hilang; run lain diabaikan; wildcard di cutover FAIL", async () => {
+  const src = baseMem();
+  src.notifications = [{ id: "n1" }, { id: "n2" }];
+  const tgt = baseMem();
+  tgt.notifications = [{ id: "n1" }]; // n2 hilang
+  tgt.migration_rejects = [
+    { id: 1, run_id: "20261217T102030Z-test-local", source_table: "notifications", source_id: "n1", reason: "x", created_at: null },
+    { id: 2, run_id: "run-lain", source_table: "notifications", source_id: "n2", reason: "x", created_at: null },
+  ];
+  const a = await go(tgt, { exportMem: src, allowReject: ["notifications:*"] });
+  try {
+    assert.equal(a.res.exitCode, 1);
+    assert.match((a.by("a-rows").items ?? []).join("\n"), /SELISIH notifications: sumber=2 target=1 rejects=0 selisih=1/);
+    assert.match((a.by("a-rows").items ?? []).join("\n"), /INFO notifications: 1 reject parsial/);
+    assert.equal(a.by("j-rejects").status, "PASS");
+  } finally {
+    a.cleanup();
+  }
+  const c = await go(baseMem(), { cutover: true, allowReject: ["notifications:*"] });
+  try {
+    assert.equal(c.by("j-rejects").status, "FAIL");
+    assert.match(c.by("j-rejects").detail, /wildcard/);
+  } finally {
+    c.cleanup();
   }
 });
 

@@ -2,7 +2,8 @@
  * Orkestrasi reconcile: jalankan cek, bentuk laporan, tulis `<run-dir>/reports/reconcile-<ISO>.{md,json}`,
  * catat state langkah `reconcile`. Exit 0 = GO, 1 = NO-GO (satu selisih apa pun).
  */
-import { runChecks, type CheckCtx } from "./reconcile-checks.ts";
+import { runChecks } from "./reconcile-checks.ts";
+import type { CheckCtx } from "./reconcile-ctx.ts";
 import { parseAllowReject } from "./reconcile-core.ts";
 import { buildMarkdown, buildReport, writeFileAtomic, type ReportJson } from "./reconcile-report.ts";
 import { openSource } from "./reconcile-source.ts";

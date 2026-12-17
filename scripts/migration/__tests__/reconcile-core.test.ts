@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { CAMPAIGN_BRIEFS_V2_ID, TABLES } from "../mapping.ts";
 import {
+  classifyRejects,
   classifyUrl,
   distinctRejectsPerTable,
   groupRejects,
@@ -27,6 +28,7 @@ import {
   toBig,
   URL_COLUMNS,
   verdict,
+  wildcardAllows,
   type RejectRow,
 } from "../lib/reconcile-core.ts";
 import { buildMarkdown, buildReport } from "../lib/reconcile-report.ts";
@@ -113,18 +115,53 @@ test("normalizeSourceTable: nama Postgres, ID Appwrite, nama v2, auth", () => {
 // Reject: lingkup, pengelompokan, allow-list
 // ---------------------------------------------------------------------------------------------
 
-test("scopeRejects: auto = run ini bila ada, kalau tidak run terbaru; all; run tertentu", () => {
+test("scopeRejects: auto = HANYA run ini (tanpa fallback ke run lain); all dan run tertentu eksplisit", () => {
   const rows: RejectRow[] = [
     { run_id: "run-lama", source_table: "wallets", source_id: "1", reason: "fk", created_at: "2026-12-01T00:00:00Z" },
     { run_id: "run-baru", source_table: "wallets", source_id: "2", reason: "fk", created_at: "2026-12-10T00:00:00Z" },
     { run_id: "run-baru", source_table: "offers", source_id: "3", reason: "fk", created_at: "2026-12-10T00:00:00Z" },
   ];
   assert.deepEqual(scopeRejects(rows, "auto", "run-lama").runIds, ["run-lama"]);
-  assert.deepEqual(scopeRejects(rows, "auto", "run-lain").runIds, ["run-baru"]);
-  assert.equal(scopeRejects(rows, "auto", "run-lain").rows.length, 2);
+  assert.equal(scopeRejects(rows, "auto", "run-lama").rows.length, 1);
+  // run ini tidak punya reject: TIDAK memakai run terbaru milik run lain
+  const none = scopeRejects(rows, "auto", "run-lain");
+  assert.equal(none.rows.length, 0);
+  assert.match(none.desc, /tidak ada reject/);
   assert.equal(scopeRejects(rows, "all", "x").rows.length, 3);
   assert.equal(scopeRejects(rows, "run-lama", "x").rows.length, 1);
   assert.equal(scopeRejects([], "auto", "x").rows.length, 0);
+});
+
+test("classifyRejects: reject hanya menjelaskan baris HILANG; id yang masih ada di target = parsial", () => {
+  const rows: RejectRow[] = [
+    { run_id: "r", source_table: "notifications", source_id: "n1", reason: "x" }, // n1 termuat
+    { run_id: "r", source_table: "notifications", source_id: "n2", reason: "x" }, // n2 benar-benar hilang
+    { run_id: "r", source_table: "users", source_id: "row-A", reason: "legacy_row_id:fk" }, // ada lewat legacy_users_row_id
+    { run_id: "r", source_table: CAMPAIGN_BRIEFS_V2_ID, source_id: "bv1", reason: "x" }, // kalah gabung
+    { run_id: "r", source_table: "tabel_ngawur", source_id: "z", reason: "x" },
+  ];
+  const target = new Map<string, Set<string>>([
+    ["notifications", new Set(["n1"])],
+    ["users", new Set(["uuid-1", "row-A"])],
+    ["campaign_briefs", new Set()],
+  ]);
+  const c = classifyRejects(rows, target, new Map([["campaign_briefs", new Set(["bv1"])]]));
+  assert.deepEqual([...(c.missing.get("notifications") ?? [])], ["n2"]);
+  assert.deepEqual([...(c.partial.get("notifications") ?? [])], ["n1"]);
+  assert.equal(c.missing.get("users"), undefined);
+  assert.equal(c.partial.get("users")?.size, 1);
+  assert.equal(c.missing.get("campaign_briefs"), undefined);
+  assert.equal(c.missing.get("?tabel_ngawur")?.size, 1);
+});
+
+test("isRejectAllowed: awalan sebelum ':' (sama dengan transform-load) + wildcardAllows", () => {
+  const a = parseAllowReject("transactions:unique_violation,wallets:wallet_tanpa_ledger,offers:*,*:mature_pending_ambigu");
+  assert.equal(isRejectAllowed(a, "transactions", "unique_violation:transactions_reference_type_reference_id_type_key"), true);
+  assert.equal(isRejectAllowed(a, "transactions", "unique_violationX"), false);
+  assert.equal(isRejectAllowed(a, "wallets", "wallet_selisih_ledger"), false);
+  assert.equal(isRejectAllowed(a, "messages", "mature_pending_ambigu"), true);
+  assert.deepEqual(wildcardAllows(a).map((x) => `${x.table}:${x.reason}`), ["offers:*", "*:mature_pending_ambigu"]);
+  assert.deepEqual(wildcardAllows(parseAllowReject("offers:fk_violation")), []);
 });
 
 test("groupRejects: hitungan per tabel+alasan, dedupe, tabel tak dikenal ditandai ?", () => {

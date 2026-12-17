@@ -31,6 +31,7 @@ import {
   startFileServer,
   U_A,
   U_B,
+  U_C,
   U_D,
   writeExport,
   writeStorageManifest,
@@ -66,6 +67,8 @@ after(async () => {
 
 interface Scenario {
   exportOverrides?: ExportOverrides;
+  /** Tambah data setelah seed, SEBELUM export tiruan ditulis (jumlah sumber ikut). */
+  seedExtra?: (p: pg.Pool) => Promise<void>;
   /** Ubah DB setelah seed. */
   mutate?: (p: pg.Pool) => Promise<void>;
   /** Ubah run-dir setelah export tiruan ditulis. */
@@ -85,6 +88,7 @@ async function scenario(s: Scenario = {}): Promise<{ res: ReconcileResult; by: (
   await resetAndSeed(pool, srv.origin);
   srv.hits.length = 0;
   const t = tmpRun();
+  await s.seedExtra?.(pool);
   await writeExport(t.run, pool, s.exportOverrides);
   await s.mutate?.(pool);
   s.mutateRun?.(t.run);
@@ -133,6 +137,7 @@ test("GO: dataset konsisten -> semua cek PASS, exit 0, laporan md+json, tanpa PI
       "i-cutover-preflight": "PASS",
       "j-rejects": "PASS",
       "k-health": "PASS",
+      "l-content": "PASS",
     });
     assert.equal(res.exitCode, 0);
     assert.equal(res.report.verdict, "GO");
@@ -142,6 +147,9 @@ test("GO: dataset konsisten -> semua cek PASS, exit 0, laporan md+json, tanpa PI
     assert.match(text(by("a-rows")), /SKIP otp_rate_limits: sengaja tidak dimigrasi/);
     assert.match(text(by("a-rows")), /SKIP admin_actions: .*tidak ada padanan/);
     assert.match(text(by("h-orphans")), /52 relasi diperiksa/);
+    assert.match(text(by("l-content")), /INFO A1: 1 campaign aktif tanpa payment paid di sumber; 1 sudah draft dengan sisa budget 0/);
+    assert.match(text(by("l-content")), /INFO A4: admin target=1 diharapkan=1/);
+    assert.match(text(by("l-content")), /INFO orders: dibandingkan=2 .* selisih=0 kolom=amount\+status/);
     assert.match(text(by("g-urls")), /2\/2 URL publik lolos HEAD 2xx; 1 URL eksternal dilewati/);
     assert.match(text(by("g-urls")), /hanya diverifikasi keberadaan baris user_files/);
     // HEAD ke server lokal, tidak pernah GET, hanya ke path file milik tujuan
@@ -154,7 +162,7 @@ test("GO: dataset konsisten -> semua cek PASS, exit 0, laporan md+json, tanpa PI
     assert.match(md, /\| a-rows \|/);
     const json = JSON.parse(fs.readFileSync(res.jsonPath as string, "utf8"));
     assert.equal(json.verdict, "GO");
-    assert.equal(json.checks.length, 11);
+    assert.equal(json.checks.length, 12);
     assert.equal(fs.statSync(res.mdPath as string).mode & 0o777, 0o600);
     // PII tidak boleh ada di laporan maupun run.json
     for (const file of [res.mdPath as string, res.jsonPath as string, run.p("run.json")]) {
@@ -396,6 +404,219 @@ function by(s: { by: (id: string) => Check }, id: string): Check {
   return s.by(id);
 }
 
+const REJ_RUN = "20261217T102030Z-test-local";
+const insReject = (p: pg.Pool, table: string, id: string, reason: string, run = REJ_RUN) =>
+  p.query(`insert into public.migration_rejects (run_id, source_table, source_id, reason) values ($1, $2, $3, $4)`, [run, table, id, reason]);
+const seedNotifs = (p: pg.Pool) =>
+  p.query(`insert into public.notifications (id, user_id, title, message, type) values ('n1', '${U_A}', 't', 'm', 'system'), ('n2', '${U_A}', 't', 'm', 'system')`);
+
+test("R1-T1a: reject untuk id yang MASIH termuat + baris lain hilang + allow wildcard = NO-GO (bukan false-GO)", { skip: SKIP }, async () => {
+  const s = await scenario({
+    seedExtra: async (p) => void (await seedNotifs(p)),
+    mutate: async (p) => {
+      await insReject(p, "notifications", "n1", "x"); // n1 tetap termuat: reject parsial
+      await p.query(`delete from public.notifications where id = 'n2'`); // n2 hilang tanpa penjelasan
+    },
+    allowReject: ["notifications:*"],
+  });
+  try {
+    assert.equal(s.res.exitCode, 1);
+    assert.equal(s.by("a-rows").status, "FAIL");
+    assert.match(text(s.by("a-rows")), /SELISIH notifications: sumber=2 target=1 rejects=0 selisih=1/);
+    assert.match(text(s.by("a-rows")), /INFO notifications: 1 reject parsial/);
+  } finally {
+    s.cleanup();
+  }
+  // baris yang benar-benar hilang DAN di-reject: dijelaskan -> (a) PASS
+  const ok = await scenario({
+    seedExtra: async (p) => void (await seedNotifs(p)),
+    mutate: async (p) => {
+      await insReject(p, "notifications", "n2", "fk_violation:notifications_user_id_fkey");
+      await p.query(`delete from public.notifications where id = 'n2'`);
+    },
+    allowReject: ["notifications:fk_violation"],
+  });
+  try {
+    assert.equal(ok.by("a-rows").status, "PASS");
+    assert.equal(ok.by("j-rejects").status, "PASS");
+    assert.equal(ok.res.exitCode, 0);
+  } finally {
+    ok.cleanup();
+  }
+});
+
+test("R1-T1a: reject parsial (users legacy_row_id, conversations.offer_id, user_files shared_with_order) tidak memicu selisih=-1", { skip: SKIP }, async () => {
+  const s = await scenario({
+    mutate: async (p) => {
+      await insReject(p, "users", "row-A", "legacy_row_id:fk_violation"); // ada lewat legacy_users_row_id
+      await insReject(p, "users", U_B, "legacy_row_id:fk_violation"); // ada lewat users.id
+      await insReject(p, "conversations", "cv1", "fk_violation:conversations_offer_id_fkey");
+      await insReject(p, "user_files", "uf1", "shared_with_order:fk_violation");
+    },
+    allowReject: ["users:legacy_row_id", "conversations:fk_violation", "user_files:shared_with_order"],
+  });
+  try {
+    assert.equal(s.by("a-rows").status, "PASS", text(s.by("a-rows")));
+    assert.match(text(s.by("a-rows")), /INFO users: 2 reject parsial/);
+    assert.match(text(s.by("a-rows")), /OK users: sumber=3 target=3 rejects=0/);
+    assert.equal(s.by("j-rejects").status, "PASS");
+    assert.equal(s.res.exitCode, 0);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("R1-T1b: scope auto hanya run ini; reject run lain tak dihitung; scope all eksplisit", { skip: SKIP }, async () => {
+  const mutate = async (p: pg.Pool): Promise<void> => void (await insReject(p, "campaigns", "campaigns-extra-0", "orphan", "20261201T000000Z-test-local"));
+  const auto = await scenario({ exportOverrides: { extraRows: { campaigns: 1 } }, mutate, allowReject: ["campaigns:orphan"] });
+  try {
+    assert.equal(auto.by("a-rows").status, "FAIL", "reject run lain tidak boleh menutup selisih run ini");
+    assert.match(text(auto.by("a-rows")), /SELISIH campaigns: sumber=2 target=1 rejects=0 selisih=1/);
+    assert.equal(auto.by("j-rejects").status, "PASS");
+    assert.match(auto.by("j-rejects").detail, /tidak ada reject/);
+    assert.equal(auto.res.exitCode, 1);
+  } finally {
+    auto.cleanup();
+  }
+  const all = await scenario({ exportOverrides: { extraRows: { campaigns: 1 } }, mutate, allowReject: ["campaigns:orphan"], rejectsScope: "all" });
+  try {
+    assert.equal(all.by("a-rows").status, "PASS");
+    assert.equal(all.res.exitCode, 0);
+  } finally {
+    all.cleanup();
+  }
+});
+
+test("R1-T1c: wildcard --allow-reject ditolak di mode --cutover (FAIL), diterima di mode biasa", { skip: SKIP }, async () => {
+  for (const spec of ["notifications:*", "*:*"]) {
+    const cut = await scenario({ cutover: true, allowReject: [spec] });
+    try {
+      assert.equal(cut.by("j-rejects").status, "FAIL", spec);
+      assert.match(cut.by("j-rejects").detail, /wildcard .* di mode --cutover/);
+      assert.match(text(cut.by("j-rejects")), /wildcard --allow-reject .* ditolak di mode --cutover/);
+      assert.equal(cut.res.exitCode, 1);
+    } finally {
+      cut.cleanup();
+    }
+  }
+  const plain = await scenario({ allowReject: ["notifications:*"] });
+  try {
+    assert.equal(plain.by("j-rejects").status, "PASS");
+    assert.equal(plain.res.exitCode, 0);
+  } finally {
+    plain.cleanup();
+  }
+  // alasan eksplisit di --cutover tetap boleh
+  const explicit = await scenario({ cutover: true, allowReject: ["notifications:fk_violation"] });
+  try {
+    assert.equal(explicit.by("j-rejects").status, "PASS");
+  } finally {
+    explicit.cleanup();
+  }
+});
+
+test("R1-S1 l-content: mutasi konten uang (escrow, order, withdrawal, transaksi, offer, campaign A1, admin) = NO-GO", { skip: SKIP }, async () => {
+  const cases: Array<{ name: string; sql: string; extra?: Scenario; match: RegExp }> = [
+    { name: "escrow released->refunded", sql: `update public.escrows set status = 'refunded' where id = 'e2'`, match: /SELISIH escrows e2: status sumber=released target=refunded/ },
+    { name: "orders.amount+1000", sql: `update public.orders set amount = amount + 1000 where id = 'or1'`, match: /SELISIH orders or1: amount sumber=100000 target=101000/ },
+    {
+      name: "withdrawal succeeded->failed",
+      sql: `update public.withdrawals set status = 'failed' where id = 'w1'`,
+      extra: { exportOverrides: { withdrawalStatus: "succeeded" } },
+      match: /SELISIH withdrawals w1: status sumber=succeeded target=failed/,
+    },
+    {
+      name: "transactions.amount (type fee: saldo tak berubah, b-wallet tidak melihat)",
+      sql: `update public.transactions set amount = amount + 1 where id = 't2'`,
+      match: /SELISIH transactions t2: amount sumber=2000 target=2001/,
+    },
+    { name: "payments.amount", sql: `update public.payments set amount = 1 where id = 'pay1'`, match: /SELISIH payments pay1: amount sumber=100000 target=1/ },
+    { name: "offers.deadline", sql: `update public.offers set deadline = deadline + interval '1 hour' where id = 'o1'`, match: /SELISIH offers o1: deadline sumber=/ },
+    { name: "campaigns.budget", sql: `update public.campaigns set budget = 5 where id = 'c1'`, match: /SELISIH campaigns c1: budget sumber=0 target=5/ },
+    { name: "A1 dilanggar (campaign tanpa dana dibiarkan active)", sql: `update public.campaigns set status = 'active' where id = 'c1'`, match: /SELISIH A1 campaign c1: harus draft/ },
+    { name: "A4: admin lain", sql: `update public.users set role = 'admin' where id = '${U_A}'`, match: /SELISIH A4: admin di luar allowlist: leg-A/ },
+    { name: "A4: admin allowlist diturunkan", sql: `update public.users set role = 'umkm' where id = '${U_C}'`, match: /SELISIH A4: admin allowlist 6a8cd8c4002ecd2aac61 tidak menjadi role admin/ },
+  ];
+  for (const c of cases) {
+    const s = await scenario({ mutate: async (p) => void (await p.query(c.sql)), ...c.extra });
+    try {
+      assert.equal(s.by("l-content").status, "FAIL", c.name);
+      assert.match(text(s.by("l-content")), c.match, c.name);
+      assert.equal(s.res.exitCode, 1, c.name);
+    } finally {
+      s.cleanup();
+    }
+  }
+  // baris sumber tak ada di target: tanpa reject = FAIL; dengan reject = dikecualikan
+  const lost = await scenario({ exportOverrides: { extraRows: { orders: 1 } } });
+  try {
+    assert.match(text(lost.by("l-content")), /SELISIH orders orders-extra-0: baris sumber tidak ada di target dan tidak di-reject/);
+  } finally {
+    lost.cleanup();
+  }
+  const rej = await scenario({ exportOverrides: { extraRows: { orders: 1 } }, mutate: async (p) => void (await insReject(p, "orders", "orders-extra-0", "fk_violation:orders_offer_id_fkey")) });
+  try {
+    assert.equal(rej.by("l-content").status, "PASS", text(rej.by("l-content")));
+    assert.match(text(rej.by("l-content")), /INFO orders: dibandingkan=2 dikecualikan\(ditolak\/tak terkonversi\)=1/);
+  } finally {
+    rej.cleanup();
+  }
+});
+
+test("R1-S4 b-wallet: wallet ber-flag yang diizinkan dikecualikan dari Σ sumber vs target; tanpa izin tetap FAIL", { skip: SKIP }, async () => {
+  const editWallets = (run: ReturnType<typeof tmpRun>["run"]): void => {
+    const f = run.p("export", "tables", "wallets.jsonl");
+    const rows = fs.readFileSync(f, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    for (const r of rows) if (r.$id === "wl-B") Object.assign(r, { balance: 99999, pendingBalance: 500 }); // legacy != ledger
+    fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  };
+  const flags = async (p: pg.Pool): Promise<void> => {
+    await insReject(p, "wallets", "wl-B", "wallet_selisih_ledger");
+    await insReject(p, "wallets", "wl-B", "wallet_pending_selisih");
+    await insReject(p, "wallets", "wallets-extra-0", "wallet_ganda"); // duplikat legacy: tak ada di target
+  };
+  const base: Scenario = { exportOverrides: { extraRows: { wallets: 1 } }, mutateRun: editWallets, mutate: flags };
+  const allowAll = ["wallets:wallet_selisih_ledger", "wallets:wallet_pending_selisih", "wallets:wallet_ganda"];
+  // tanpa izin: b FAIL + j FAIL
+  const deny = await scenario(base);
+  try {
+    assert.equal(deny.by("b-wallet").status, "FAIL");
+    assert.match(text(deny.by("b-wallet")), /SELISIH Σ balance sumber=99999 != target=68000/);
+    assert.equal(deny.by("j-rejects").status, "FAIL");
+    assert.equal(deny.res.exitCode, 1);
+  } finally {
+    deny.cleanup();
+  }
+  // diizinkan (keputusan pemilik): GO; flag wallet tidak dihitung sebagai baris hilang di a-rows
+  const allow = await scenario({ ...base, allowReject: allowAll });
+  try {
+    assert.equal(allow.by("b-wallet").status, "PASS", text(allow.by("b-wallet")));
+    assert.match(text(allow.by("b-wallet")), /INFO dikecualikan dari perbandingan .*: 2 wallet sumber \(Σbalance=99999 Σpending=500\); 1 di target \(Σbalance=68000\)/);
+    assert.equal(allow.by("a-rows").status, "PASS", text(allow.by("a-rows")));
+    assert.match(text(allow.by("a-rows")), /INFO wallets: 1 reject parsial/);
+    assert.match(text(allow.by("a-rows")), /OK wallets: sumber=4 target=3 rejects=1/);
+    assert.equal(allow.by("j-rejects").status, "PASS");
+    assert.equal(allow.res.exitCode, 0);
+  } finally {
+    allow.cleanup();
+  }
+  // konsistensi target tidak pernah dikecualikan: saldo target dirusak tetap FAIL walau flag diizinkan
+  const broken = await scenario({
+    ...base,
+    allowReject: allowAll,
+    mutate: async (p) => {
+      await flags(p);
+      await p.query(`update public.wallets set balance = balance + 1 where user_id = '${U_B}'`);
+    },
+  });
+  try {
+    assert.equal(broken.by("b-wallet").status, "FAIL");
+    assert.match(text(broken.by("b-wallet")), new RegExp(`SELISIH user ${U_B}: balance=68001 ledger=68000`));
+  } finally {
+    broken.cleanup();
+  }
+});
+
 test("(f) file per bucket: objek hilang = FAIL; dijelaskan reject copy-storage / path-map rejected = PASS", { skip: SKIP }, async () => {
   const del = (p: pg.Pool) => p.query(`delete from storage.objects where bucket_id = 'logos'`);
   const lost = await scenario({ mutate: async (p) => void (await del(p)) });
@@ -529,6 +750,7 @@ test("backend REST: cek yang bisa lewat PostgREST berjalan; (f)(h)(k-tabel) SKIP
       "i-cutover-preflight": "PASS",
       "j-rejects": "PASS",
       "k-health": "SKIP",
+      "l-content": "PASS",
     });
     for (const id of ["f-storage-files", "h-orphans", "k-health"]) assert.equal(s.by(id).countsAsWarn, true, id);
     assert.match(s.by("f-storage-files").detail, /SKIPPED \(backend REST\)/);

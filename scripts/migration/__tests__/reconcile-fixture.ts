@@ -21,6 +21,8 @@ export const U_A = "aaaaaaaa-0000-4000-8000-00000000000a";
 export const U_B = "bbbbbbbb-0000-4000-8000-00000000000b";
 export const U_C = "cccccccc-0000-4000-8000-00000000000c";
 export const U_D = "dddddddd-0000-4000-8000-00000000000d";
+/** Satu-satunya admin sah (ADMIN_ALLOWLIST di transform-rules.ts); di fixture = akun legacy milik U_C. */
+export const ADMIN_LEGACY = "6a8cd8c4002ecd2aac61";
 
 /** PII palsu yang TIDAK boleh muncul di laporan/log. */
 export const PII = {
@@ -95,10 +97,11 @@ select public.provision_user('${U_A}', 'umkm', '${PII.email}', null, null, true)
 select public.provision_user('${U_B}', 'creator', 'b@contoh-pii.test', null, null, true);
 select public.provision_user('${U_C}', 'umkm', 'c@contoh-pii.test', null, null, true);
 insert into public.legacy_user_map (legacy_user_id, user_id, legacy_users_row_id) values
-  ('leg-A', '${U_A}', 'row-A'), ('leg-B', '${U_B}', 'row-B'), ('leg-C', '${U_C}', 'row-C'), ('leg-D', '${U_D}', null);
+  ('leg-A', '${U_A}', 'row-A'), ('leg-B', '${U_B}', 'row-B'), ('${ADMIN_LEGACY}', '${U_C}', 'row-C'), ('leg-D', '${U_D}', null);
+update public.users set role = 'admin' where id = '${U_C}';
 update public.umkm_profiles set logo_url = '${q(origin)}${LOGO_PATH}' where user_id = '${U_A}';
 insert into public.campaigns (id, umkm_id, title, category, type, status, thumbnail_url)
-  values ('c1', '${U_C}', 'Kampanye', 'food', 'ugc', 'active', '${q(origin)}${THUMB_PATH}');
+  values ('c1', '${U_C}', 'Kampanye', 'food', 'ugc', 'draft', '${q(origin)}${THUMB_PATH}');
 insert into public.campaign_briefs (id, campaign_id) values ('b1', 'c1');
 insert into public.campaign_assets (id, campaign_id, source, type, file_url)
   values ('ca1', 'c1', 'external', 'link', 'https://${PII.host}/materi');
@@ -124,6 +127,10 @@ insert into public.transactions (id, user_id, amount, type, reference_id, refere
   ('t3', '${U_B}', 30000, 'withdrawal', 'w1', 'withdrawal', 'pending'),
   ('t4', '${U_A}', 102000, 'payment', 'pay1', 'payment', 'completed');
 update public.wallets set balance = 68000 where user_id = '${U_B}';
+-- id wallet = $id legacy (seperti transform-load: walletId(user, legacy.id))
+update public.wallets set id = 'wl-A' where user_id = '${U_A}';
+update public.wallets set id = 'wl-B' where user_id = '${U_B}';
+update public.wallets set id = 'wl-C' where user_id = '${U_C}';
 insert into public.user_files (id, user_id, storage_file_id, bucket_id, file_name, mime_type, size_bytes)
   values ('uf1', '${U_A}', '${U_A}/f1.png', 'deliverables', 'f.png', 'image/png', 10);
 insert into public.deliverables (id, order_id, source, file_url, file_id, status)
@@ -185,14 +192,14 @@ export async function writeExport(run: RunDir, pool: pg.Pool, o: ExportOverrides
         put("users", [
           { $id: "row-A", userId: "leg-A", email: PII.email },
           { $id: "row-B", userId: "leg-B" },
-          { $id: "row-C", userId: "leg-C" },
+          { $id: "row-C", userId: ADMIN_LEGACY },
         ]);
         break;
       case "wallets":
         put("wallets", [
           { $id: "wl-A", userId: "leg-A", balance: 0, pendingBalance: 0 },
           { $id: "wl-B", userId: "leg-B", balance: 68000, pendingBalance: 0 },
-          { $id: "wl-C", userId: "leg-C", balance: 0, pendingBalance: 0 },
+          { $id: "wl-C", userId: ADMIN_LEGACY, balance: 0, pendingBalance: 0 },
         ]);
         break;
       case "escrows":
@@ -212,6 +219,25 @@ export async function writeExport(run: RunDir, pool: pg.Pool, o: ExportOverrides
         put("campaign_briefs", [{ $id: "bv1", campaignId: "c1" }]);
         put(CAMPAIGN_BRIEFS_V2_ID, [{ $id: "bv2", campaignId: "c1" }]);
         break;
+      case "orders":
+        put("orders", (await pool.query(`select id, amount::text as amount, status from public.orders order by id`)).rows.map((r) => ({ $id: r.id, amount: Number(r.amount), status: r.status })));
+        break;
+      case "transactions":
+        put(
+          "transactions",
+          (await pool.query(`select id, type, amount::text as amount, status from public.transactions order by id`)).rows.map((r) => ({ $id: r.id, type: r.type, amount: Number(r.amount), status: r.status })),
+        );
+        break;
+      case "campaigns":
+        // A1: di sumber campaign `active` tanpa payment paid; transform menurunkannya jadi draft (+ sisa budget 0).
+        put(
+          "campaigns",
+          (await pool.query(`select id, budget::text as budget from public.campaigns order by id`)).rows.map((r) => ({ $id: r.id, budget: Number(r.budget), status: "active", spentAmount: 0, remainingBudget: 0 })),
+        );
+        break;
+      case "offers":
+        put("offers", (await pool.query(`select id, deadline from public.offers order by id`)).rows.map((r) => ({ $id: r.id, deadline: (r.deadline as Date).toISOString() })));
+        break;
       case "otp_rate_limits":
         put("otp_rate_limits", []);
         break;
@@ -219,7 +245,7 @@ export async function writeExport(run: RunDir, pool: pg.Pool, o: ExportOverrides
         put(t.sources[0], generic(t.sources[0], n));
     }
   }
-  const auth = ["leg-A", "leg-B", "leg-C", "leg-D"].map((id) => ({ $id: id, email: `${id}@${PII.host}`, password: "HASH-RAHASIA", name: PII.holder }));
+  const auth = ["leg-A", "leg-B", ADMIN_LEGACY, "leg-D"].map((id) => ({ $id: id, email: `${id}@${PII.host}`, password: "HASH-RAHASIA", name: PII.holder }));
   writeJsonl(run.p("export", "auth", "users.jsonl"), auth);
   fs.writeFileSync(
     run.p("export", "manifest.json"),

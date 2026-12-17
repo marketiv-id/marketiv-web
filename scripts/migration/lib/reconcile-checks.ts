@@ -12,10 +12,11 @@ import { OLD_URL_SQL_PATTERN } from "./storage-url.ts";
 import { countRows, selectRows } from "./reconcile-data.ts";
 import {
   classifyUrl,
-  distinctRejectsPerTable,
+  classifyRejects,
   groupRejects,
   ident,
   isRejectAllowed,
+  normalizeSourceTable,
   LEDGER_ORPHAN_SQL,
   ledgerDirection,
   mergeLosers,
@@ -23,34 +24,21 @@ import {
   NOT_MIGRATED_TABLES,
   ORPHAN_RELATIONS,
   orphanSql,
-  parseAllowReject,
+  wildcardAllows,
   redact,
   rowCountDiff,
-  scopeRejects,
   selected,
   sumBig,
   toBig,
   URL_COLUMNS,
   USER_FILES_STORAGE_ORPHAN_SQL,
-  type RejectRow,
 } from "./reconcile-core.ts";
-import { KNOWN_BUCKETS, type SourceReader } from "./reconcile-source.ts";
+import { cap, scopedRejects, type CheckCtx } from "./reconcile-ctx.ts";
+import { checkContent } from "./reconcile-content.ts";
+import { KNOWN_BUCKETS } from "./reconcile-source.ts";
 import { describeHead, headAll, isOk } from "./reconcile-urls.ts";
 import { RestUnsupportedError, type Check, type CheckStatus, type ReconcileOptions } from "./reconcile-types.ts";
 import type { Row } from "./types.ts";
-
-export interface CheckCtx {
-  opts: ReconcileOptions;
-  src: SourceReader;
-  /** Cache bersama antar-cek. */
-  shared: { rejects?: Promise<RejectRow[]> };
-}
-
-const MAX_ITEMS = 50;
-
-function cap(ids: readonly string[], n = MAX_ITEMS): string[] {
-  return ids.length <= n ? [...ids] : [...ids.slice(0, n), `... +${ids.length - n} lagi`];
-}
 
 function skipUnsupported(id: string, title: string, why: string): Check {
   return {
@@ -68,20 +56,6 @@ function fail(id: string, title: string, detail: string, extra: Partial<Check> =
   return { id, title, status: "FAIL", expected: null, actual: null, detail, ...extra };
 }
 
-async function loadRejects(ctx: CheckCtx): Promise<RejectRow[]> {
-  ctx.shared.rejects ??= selectRows(ctx.opts.db, "migration_rejects", ["run_id", "source_table", "source_id", "reason", "created_at"], "id").then(
-    (rows) =>
-      rows.map((r) => ({
-        run_id: String(r.run_id),
-        source_table: String(r.source_table),
-        source_id: String(r.source_id),
-        reason: String(r.reason),
-        created_at: (r.created_at as string | Date | null | undefined) ?? null,
-      })),
-  );
-  return ctx.shared.rejects;
-}
-
 // ---------------------------------------------------------------------------------------------
 // (a) Baris per tabel
 // ---------------------------------------------------------------------------------------------
@@ -93,7 +67,7 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
   const manifest = src.exportManifest();
   if (!manifest) return fail(id, title, "export/manifest.json tidak ada di run-dir: jumlah baris sumber tak bisa dibuktikan");
 
-  const scope = scopeRejects(await loadRejects(ctx), opts.rejectsScope, opts.run.runId);
+  const scope = await scopedRejects(ctx);
   const items: string[] = [];
   const expected: Record<string, number> = {};
   const actual: Record<string, number> = {};
@@ -118,7 +92,24 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
     }
     lostByTable.set(t.pg, new Set(mergeLosers(lists)));
   }
-  const rejectsPer = distinctRejectsPerTable(scope.rows, lostByTable);
+  // Reject hanya menjelaskan baris sumber yang HILANG: source_id yang masih ada di target (reject parsial: flag kolom/tahap,
+  // mis. conversations.offer_id, user_files shared_with_order, wallet_*) bukan baris hilang.
+  const targetIds = new Map<string, Set<string>>();
+  for (const tbl of scope.idsByTable.keys()) {
+    const set = new Set<string>();
+    if (tbl === "auth") {
+      for (const m of await selectRows(opts.db, "legacy_user_map", ["legacy_user_id"], "legacy_user_id")) set.add(String(m.legacy_user_id));
+    } else if (!tbl.startsWith("?") && (TABLES.some((t) => t.pg === tbl))) {
+      for (const r of await selectRows(opts.db, tbl, ["id"], "id")) set.add(String(r.id));
+      if (tbl === "users") {
+        for (const m of await selectRows(opts.db, "legacy_user_map", ["legacy_users_row_id"], "legacy_user_id")) if (m.legacy_users_row_id) set.add(String(m.legacy_users_row_id));
+      }
+    }
+    targetIds.set(tbl, set);
+  }
+  const cls = classifyRejects(scope.rows, targetIds, lostByTable);
+  const rejectsPer = cls.missing;
+  for (const [tbl, ids] of cls.partial) items.push(`INFO ${tbl}: ${ids.size} reject parsial (baris tetap termuat, tidak dihitung sebagai baris hilang)`);
   // Baris target tanpa sumber yang SENGAJA dibuat transform-load (backfill kuota); dibaca dari laporan transform run ini.
   const backfilledBy = new Map<string, number>();
   try {
@@ -157,7 +148,11 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
     const target = await countRows(opts.db, t.pg);
     const rejects = rejectsPer.get(t.pg)?.size ?? 0;
     const merged = lostByTable.get(t.pg)?.size ?? 0;
-    const backfilled = backfilledBy.get(t.pg) ?? 0;
+    let backfilled = backfilledBy.get(t.pg) ?? 0;
+    if (t.pg === "wallets") {
+      // wallet dibangun dari ledger untuk SEMUA user termigrasi; yang tanpa wallet legacy memakai id `mig_wallet_*` (tanpa sumber).
+      backfilled += (await selectRows(opts.db, "wallets", ["id"], "id")).filter((w) => String(w.id).startsWith("mig_wallet_")).length;
+    }
     const r = rowCountDiff({ source, target, rejects, merged, backfilled });
     expected[t.pg] = source;
     actual[t.pg] = r.accounted;
@@ -236,7 +231,7 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
 // ---------------------------------------------------------------------------------------------
 
 interface WalletLedger {
-  wallets: Array<{ user_id: string; balance: bigint; pending: bigint; ledger: bigint }>;
+  wallets: Array<{ id: string; user_id: string; balance: bigint; pending: bigint; ledger: bigint }>;
   ledgerTotalAll: bigint;
   txNoWallet: string[];
   viewDiff: string[];
@@ -246,7 +241,7 @@ async function loadWalletLedger(ctx: CheckCtx): Promise<WalletLedger> {
   const { db } = ctx.opts;
   if (db.kind === "pg") {
     const w = await db.query<Row>(
-      `select w.user_id::text as user_id, w.balance::text as balance, w.pending_balance::text as pending, coalesce(l.s, 0)::text as ledger ` +
+      `select w.id::text as id, w.user_id::text as user_id, w.balance::text as balance, w.pending_balance::text as pending, coalesce(l.s, 0)::text as ledger ` +
         `from public.wallets w left join (select t.user_id, sum(private.ledger_direction(t.type) * t.amount) as s from public.transactions t group by t.user_id) l ` +
         `on l.user_id = w.user_id order by w.user_id`,
     );
@@ -256,13 +251,13 @@ async function loadWalletLedger(ctx: CheckCtx): Promise<WalletLedger> {
     );
     const view = await db.query<Row>(`select user_id::text as user_id from public.finance_reconciliation where diff <> 0 order by 1`);
     return {
-      wallets: w.map((r) => ({ user_id: String(r.user_id), balance: toBig(r.balance), pending: toBig(r.pending), ledger: toBig(r.ledger) })),
+      wallets: w.map((r) => ({ id: String(r.id), user_id: String(r.user_id), balance: toBig(r.balance), pending: toBig(r.pending), ledger: toBig(r.ledger) })),
       ledgerTotalAll: toBig(tot[0]?.s),
       txNoWallet: noW.map((r) => String(r.user_id)),
       viewDiff: view.map((r) => String(r.user_id)),
     };
   }
-  const wallets = await selectRows(db, "wallets", ["user_id", "balance", "pending_balance"], "user_id");
+  const wallets = await selectRows(db, "wallets", ["id", "user_id", "balance", "pending_balance"], "user_id");
   const tx = await selectRows(db, "transactions", ["user_id", "type", "amount"], "id");
   const perUser = new Map<string, bigint>();
   let total = 0n;
@@ -275,6 +270,7 @@ async function loadWalletLedger(ctx: CheckCtx): Promise<WalletLedger> {
   const view = await selectRows(db, "finance_reconciliation", ["user_id", "diff"], "user_id");
   return {
     wallets: wallets.map((r) => ({
+      id: String(r.id),
       user_id: String(r.user_id),
       balance: toBig(r.balance),
       pending: toBig(r.pending_balance),
@@ -310,23 +306,52 @@ export async function checkWallet(ctx: CheckCtx): Promise<Check> {
   }
   for (const u of d.txNoWallet) flag(`SELISIH user ${u}: punya transactions tetapi tidak punya wallet`);
 
-  // Sumber (export wallets): total saldo + pending tidak boleh berubah. Wallet yang di-reject = uang hilang = selisih.
+  // Sumber (export wallets): total saldo + pending tidak boleh berubah. Wallet yang di-reject tanpa penjelasan = uang hilang = selisih.
+  // Pengecualian (keputusan pemilik): wallet legacy yang diberi flag transform (wallet_tanpa_ledger, wallet_selisih_ledger,
+  // wallet_ganda, wallet_pending_selisih, ...) dengan alasan yang ada di --allow-reject dikeluarkan dari perbandingan Σ sumber
+  // vs target; angkanya ditampilkan sebagai INFO. Konsistensi target (saldo = Σ ledger, view) TIDAK pernah dikecualikan.
+  const sc = await scopedRejects(ctx);
+  const excluded = new Set<string>();
+  for (const r of sc.rows) {
+    if (normalizeSourceTable(r.source_table) === "wallets" && isRejectAllowed(sc.allow, "wallets", r.reason)) excluded.add(r.source_id);
+  }
   let srcLine = "sumber wallets: tidak ada di export";
   let srcBalance: bigint | null = null;
   if (ctx.src.hasTable("wallets")) {
     let n = 0;
     let b = 0n;
     let p = 0n;
+    let xn = 0;
+    let xb = 0n;
+    let xp = 0n;
     for await (const r of ctx.src.rows("wallets")) {
+      if (excluded.has(String(r.$id))) {
+        xn++;
+        xb += toBig(r.balance);
+        xp += toBig(r.pendingBalance);
+        continue;
+      }
       n++;
       b += toBig(r.balance);
       p += toBig(r.pendingBalance);
     }
+    const tw = d.wallets.filter((w) => !excluded.has(w.id));
+    const xt = d.wallets.filter((w) => excluded.has(w.id));
+    const tb = sumBig(tw.map((w) => w.balance));
+    const tp = sumBig(tw.map((w) => w.pending));
     srcBalance = b;
     srcLine = `sumber wallets: n=${n} Σbalance=${b} Σpending=${p}`;
-    if (b !== balanceTotal) flag(`SELISIH Σ balance sumber=${b} != target=${balanceTotal}`);
-    if (p !== pendingTotal) flag(`SELISIH Σ pending_balance sumber=${p} != target=${pendingTotal}`);
-    if (n !== d.wallets.length) flag(`SELISIH jumlah wallet sumber=${n} != target=${d.wallets.length}`);
+    if (xn > 0) {
+      items.push(
+        `INFO dikecualikan dari perbandingan (flag wallet diizinkan lewat --allow-reject): ${xn} wallet sumber (Σbalance=${xb} Σpending=${xp}); ` +
+          `${xt.length} di target (Σbalance=${sumBig(xt.map((w) => w.balance))})`,
+      );
+    }
+    if (b !== tb) flag(`SELISIH Σ balance sumber=${b} != target=${tb}`);
+    if (p !== tp) flag(`SELISIH Σ pending_balance sumber=${p} != target=${tp}`);
+    // wallet tanpa sumber (id mig_wallet_*) sengaja dibangun transform untuk user tanpa wallet legacy
+    const built = tw.filter((w) => w.id.startsWith("mig_wallet_")).length;
+    if (n !== tw.length - built) flag(`SELISIH jumlah wallet sumber=${n} != target=${tw.length - built} (+${built} dibangun tanpa sumber)`);
   } else {
     flag("SELISIH export/tables/wallets.jsonl tidak ada: saldo sumber tak bisa dibandingkan");
   }
@@ -705,11 +730,14 @@ export async function checkCutoverPreflight(ctx: CheckCtx): Promise<Check> {
 export async function checkRejects(ctx: CheckCtx): Promise<Check> {
   const id = "j-rejects";
   const title = "migration_rejects: semua reject dijelaskan lewat --allow-reject";
-  const allow = parseAllowReject(ctx.opts.allowReject.join(","));
-  const scope = scopeRejects(await loadRejects(ctx), ctx.opts.rejectsScope, ctx.opts.run.runId);
+  const scope = await scopedRejects(ctx);
+  const allow = scope.allow;
   const groups = groupRejects(scope.rows);
   const items: string[] = [];
   let unexplained = 0;
+  // Mode cutover: tidak boleh ada wildcard (`tabel:*` / `*`) di --allow-reject; tiap alasan wajib disebut eksplisit.
+  const wild = ctx.opts.cutover ? wildcardAllows(allow) : [];
+  for (const w of wild) items.push(`TAK-TERJELASKAN wildcard --allow-reject ${w.table}:${w.reason} ditolak di mode --cutover`);
   let total = 0;
   for (const g of groups) {
     total += g.count;
@@ -720,11 +748,13 @@ export async function checkRejects(ctx: CheckCtx): Promise<Check> {
   return {
     id,
     title,
-    status: unexplained === 0 ? "PASS" : "FAIL",
-    expected: { takTerjelaskan: 0 },
-    actual: { takTerjelaskan: unexplained, totalReject: total },
+    status: unexplained === 0 && wild.length === 0 ? "PASS" : "FAIL",
+    expected: { takTerjelaskan: 0, wildcardCutover: 0 },
+    actual: { takTerjelaskan: unexplained, totalReject: total, wildcardCutover: wild.length },
     detail:
-      total === 0
+      wild.length > 0
+        ? `FAIL: --allow-reject berisi wildcard (${wild.map((w) => `${w.table}:${w.reason}`).join(", ")}) di mode --cutover. Sebutkan tiap tabel:alasan secara eksplisit.`
+        : total === 0
         ? `Tidak ada reject (${scope.desc}).`
         : `${total} reject (${scope.desc}); ${unexplained} tak terjelaskan. Izinkan lewat --allow-reject tabel:alasan bila memang wajar.`,
     items,
@@ -810,6 +840,7 @@ export const CHECKS: ReadonlyArray<{ id: string; title: string; run: CheckFn }> 
   { id: "i-cutover-preflight", title: "Pra-flight cutover", run: checkCutoverPreflight },
   { id: "j-rejects", title: "migration_rejects", run: checkRejects },
   { id: "k-health", title: "Kesehatan", run: checkHealth },
+  { id: "l-content", title: "Konten kolom kunci + A1/A4", run: checkContent },
 ];
 
 /** Jalankan cek terpilih berurutan. Error di dalam cek = FAIL (gagal tertutup); pesan diredaksi. */
