@@ -3,7 +3,7 @@ import { GuardError } from "./exit.ts";
 import type { Target } from "./cli.ts";
 
 /** Project Appwrite yang boleh dibaca (prod read-only, staging). Penolakan = exit 3. */
-export const APPWRITE_PROD_PROJECT_ID = "6a7c4a5d00027d86524c";
+export const APPWRITE_PROD_PROJECT_ID = "6a8c45ef0023ae195594";
 export const APPWRITE_STAGING_PROJECT_ID = "69f9d45b00315cb0ec2f";
 
 export function supabaseRefFromUrl(url: string): string {

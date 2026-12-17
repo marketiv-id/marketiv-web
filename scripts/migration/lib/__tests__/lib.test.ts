@@ -62,9 +62,9 @@ test("guard: db url staging harus memuat ref terpin", () => {
 });
 
 test("guard: project Appwrite dikunci", () => {
-  assert.doesNotThrow(() => assertAppwriteProject("6a7c4a5d00027d86524c", "prod"));
+  assert.doesNotThrow(() => assertAppwriteProject("6a8c45ef0023ae195594", "prod"));
   assert.throws(() => assertAppwriteProject("69f9d45b00315cb0ec2f", "prod"), GuardError);
-  assert.throws(() => assertAppwriteProject("6a7c4a5d00027d86524c", "staging"), GuardError);
+  assert.throws(() => assertAppwriteProject("6a8c45ef0023ae195594", "staging"), GuardError);
 });
 
 test("cli: flag tak dikenal, prod, dan target wajib ditolak (exit 2)", () => {
@@ -92,7 +92,7 @@ test("run-dir: tolak di dalam repo (termasuk symlink), terima di luar; izin 0700
 });
 
 test("storage-url: pola lama dikenali; builder URL", () => {
-  const u = "https://sgp.cloud.appwrite.io/v1/storage/buckets/user-avatars/files/abc123/view?project=6a7c4a5d00027d86524c";
+  const u = "https://sgp.cloud.appwrite.io/v1/storage/buckets/user-avatars/files/abc123/view?project=6a8c45ef0023ae195594";
   assert.deepEqual(parseOldUrl(u), { bucketId: "user-avatars", fileId: "abc123" });
   assert.equal(parseOldUrl("https://example.com/a.png"), null);
   assert.equal(`x ${u} y`.replace(OLD_URL_RE_G, "R"), "x https://sgp.cloud.appwrite.io/v1R y");
