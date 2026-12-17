@@ -1,0 +1,197 @@
+name: Backup Supabase
+
+# Backup Supabase PRODUKSI. Pengganti backup otomatis yang tidak ada di plan Free (lihat docs/marketiv-supabase-migration-v1/09-migrasi-data.md butir 7).
+# Prosedur lengkap + langkah PEMILIK: docs/marketiv-supabase-migration-v1/runbook/backup-restore.md
+#
+# KEAMANAN (repo ini PUBLIK, artifact bisa diunduh siapa pun yang login GitHub):
+#   - Dump berisi PII dan hash password. Dump SELALU dienkripsi `age` dengan PUBLIC key sebelum diunggah;
+#     plaintext hanya ada di $RUNNER_TEMP selama job berjalan dan dihapus. Private key hanya di pemilik, TIDAK di repo/secret.
+#   - Artifact yang diunggah hanya `*.age` (+ `.sha256`). Hitungan baris sengaja TIDAK ikut (membocorkan metrik bisnis).
+#   - Connection string/service role key hanya lewat secret -> env; tidak pernah di argv, tidak ada `set -x`.
+#   - Permission minimal: contents: read. Tidak ada token tulis, tidak ada PR/fork yang memicu workflow ini.
+#
+# YANG DICAKUP / TIDAK:
+#   job backup-db      pg_dump -Fc schema public, auth, storage (METADATA saja), supabase_migrations (bila ada). Harian.
+#   job backup-storage FILE di bucket Storage. pg_dump TIDAK menyertakan isi file objek (hanya baris storage.objects),
+#                      jadi diarsipkan terpisah lewat Storage REST API -> tar -> age. Mingguan (atau manual include_storage).
+#   Tidak dicakup: role/ekstensi/pengaturan project, secret Edge Function, template/SMTP Auth, publication Realtime
+#   (semuanya direproduksi dari supabase/migrations + config di repo). RPO = 24 jam (DB) / 7 hari (Storage).
+#
+# SECRET/VARIABEL repo yang dibutuhkan (dibuat PEMILIK; langkah di runbook):
+#   SUPABASE_DB_URL            secret  connection string pooler SESSION mode, port 5432 (IPv4). BUKAN transaction mode 6543.
+#   BACKUP_AGE_RECIPIENT       variabel (atau secret)  PUBLIC key age (age1...). Public key tidak rahasia.
+#   SUPABASE_URL               secret/variabel  https://<ref>.supabase.co   (job backup-storage)
+#   SUPABASE_SERVICE_ROLE_KEY  secret  (job backup-storage; rahasia tertinggi, hanya dipakai membaca Storage)
+#
+# Catatan operasional: GitHub menonaktifkan workflow terjadwal di repo publik setelah 60 hari tanpa aktivitas repo;
+# cek tab Actions berkala. Jadwal memakai UTC; menit ganjil menghindari antrean jam bulat.
+
+on:
+  schedule:
+    - cron: '17 19 * * *' # harian 19:17 UTC = 02:17 WIB -> backup-db
+    - cron: '47 19 * * 0' # mingguan, Minggu 19:47 UTC = Senin 02:47 WIB -> backup-storage
+  workflow_dispatch:
+    inputs:
+      include_storage:
+        description: 'Ikut cadangkan file Storage (backup-storage) selain database'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-supabase
+  cancel-in-progress: false
+
+jobs:
+  backup-db:
+    # Jadwal harian + jalan manual. Cron mingguan hanya untuk storage.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 19 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BACKUP_OUT_ROOT: ${{ runner.temp }}/backup-out
+    steps:
+      - name: Checkout (hanya skrip backup)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/migration/backup-supabase
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cek secret/variabel
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT || secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${SUPABASE_DB_URL}" ]; then echo "::error::Secret SUPABASE_DB_URL belum diset"; missing=1; fi
+          if [ -z "${BACKUP_AGE_RECIPIENT}" ]; then echo "::error::Variabel/secret BACKUP_AGE_RECIPIENT belum diset (public key age1...)"; missing=1; fi
+          exit "$missing"
+
+      - name: Pasang klien PostgreSQL 17 (PGDG) dan age
+        run: |
+          set -euo pipefail
+          # Klien bawaan runner bukan versi 17 dan pg_dump menolak server yang lebih baru dari kliennya.
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # Verifikasi sidik jari kunci PGDG (B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8) sebelum dipercaya.
+          fp="$(gpg --show-keys --with-colons /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc | awk -F: '$1=="fpr"{print $10; exit}')"
+          [ "$fp" = "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8" ] || { echo "::error::Sidik jari kunci PGDG tidak cocok"; exit 1; }
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17 age
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          age --version
+
+      - name: Dump -> verifikasi -> enkripsi age
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT || secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          # Skrip yang sama dengan yang diuji lokal (verify-roundtrip.sh). Mem-parse URL tanpa argv, menolak port 6543,
+          # memeriksa `pg_restore --list` > 0 entri + ada data tabel public SEBELUM enkripsi, lalu menghapus plaintext.
+          export BACKUP_DB_URL="$SUPABASE_DB_URL" AGE_RECIPIENT="$BACKUP_AGE_RECIPIENT"
+          export MIGRATION_DATA_ROOT="$BACKUP_OUT_ROOT" BACKUP_WRITE_COUNTS=0
+          unset SUPABASE_DB_URL
+          scripts/migration/backup-supabase/backup-local.sh prod
+          ls -l "$BACKUP_OUT_ROOT/backups"
+
+      - name: Unggah artifact (hanya file terenkripsi)
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-db-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/backup-out/backups/*.dump.age
+            ${{ runner.temp }}/backup-out/backups/*.dump.age.sha256
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Bersihkan
+        if: always()
+        run: rm -rf "$BACKUP_OUT_ROOT"
+
+  backup-storage:
+    # Manual (input include_storage, default true) atau jadwal mingguan.
+    if: (github.event_name == 'workflow_dispatch' && inputs.include_storage) || github.event.schedule == '47 19 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BACKUP_OUT_ROOT: ${{ runner.temp }}/backup-storage-out
+    steps:
+      - name: Checkout (hanya skrip backup)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/migration/backup-supabase
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cek secret/variabel
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT || secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${SUPABASE_URL}" ]; then echo "::error::SUPABASE_URL belum diset"; missing=1; fi
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then echo "::error::Secret SUPABASE_SERVICE_ROLE_KEY belum diset"; missing=1; fi
+          if [ -z "${BACKUP_AGE_RECIPIENT}" ]; then echo "::error::BACKUP_AGE_RECIPIENT belum diset"; missing=1; fi
+          exit "$missing"
+
+      - name: Pasang age
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          age --version
+
+      - name: Unduh objek Storage -> tar -> age (tanpa tar plaintext)
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT || secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "::add-mask::${SUPABASE_SERVICE_ROLE_KEY}"
+          mkdir -p "$BACKUP_OUT_ROOT"
+          work="$BACKUP_OUT_ROOT/work"
+          # Validasi recipient memakai fungsi yang sama dengan backup DB (menolak private key yang salah tempel).
+          source scripts/migration/backup-supabase/lib-common.sh
+          parse_age_recipients "$BACKUP_AGE_RECIPIENT"
+          trap 'rm -rf "$work"' EXIT
+          node scripts/migration/backup-supabase/backup-storage.mjs --out "$work"
+          out="$BACKUP_OUT_ROOT/marketiv-supabase-storage-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.age"
+          # tar dialirkan langsung ke age: arsip plaintext tidak pernah ditulis ke disk.
+          tar -C "$work" -czf - . | age "${RECIP_ARGS[@]}" -o "$out"
+          assert_age_file "$out"
+          (cd "$BACKUP_OUT_ROOT" && sha256sum -- "$(basename "$out")" > "$(basename "$out").sha256")
+          rm -rf "$work"
+          ls -l "$BACKUP_OUT_ROOT"
+
+      - name: Unggah artifact (hanya file terenkripsi)
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-storage-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/backup-storage-out/*.tar.gz.age
+            ${{ runner.temp }}/backup-storage-out/*.tar.gz.age.sha256
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Bersihkan
+        if: always()
+        run: rm -rf "$BACKUP_OUT_ROOT"
