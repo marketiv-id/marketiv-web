@@ -472,8 +472,8 @@ export function buildFixture(opts: FixtureOptions = {}): FixtureData {
         escrow(`s_escrow_${i}`, `s_order_${i}`, 100000 + i * 100, "released");
         tx(`s_release_${i}`, c, "release", net, "escrow", `s_escrow_${i}`, "completed");
         tx(`s_fee_${i}`, c, "fee", 100000 + i * 100 - net, "escrow", `s_escrow_${i}`, "completed");
-        withdrawal(`s_wd_${i}`, c, 1000 * i, i % 4 === 0 ? "processing" : "requested");
-        tx(`s_wd_${i}`, c, "withdrawal", 1000 * i, "withdrawal", `s_wd_${i}`, i % 4 === 0 ? "processing" : "pending");
+        withdrawal(`s_wd_${i}`, c, 1000 * ((i % 50) + 1), i % 4 === 0 ? "processing" : "requested");
+        tx(`s_wd_${i}`, c, "withdrawal", 1000 * ((i % 50) + 1), "withdrawal", `s_wd_${i}`, i % 4 === 0 ? "processing" : "pending");
       }
     }
   }
@@ -622,11 +622,36 @@ export function writeFixture(root: string, data: FixtureData): { tables: number;
   );
 
   let files = 0;
+  const sbuckets: Record<string, { files: number; bytes: number; sha256ofIndex: string; appwriteTotal: number }> = {};
   for (const [bucket, b] of Object.entries(data.storage)) {
-    put(dir("storage", bucket, "_files.jsonl"), jsonl(b.files));
+    const index = jsonl(b.files);
+    put(dir("storage", bucket, "_files.jsonl"), index);
     for (const [fileId, blob] of b.blobs) put(dir("storage", bucket, "blobs", fileId), blob);
+    sbuckets[bucket] = {
+      files: b.files.length,
+      bytes: b.files.reduce((n, f) => n + Number(f.sizeBytes ?? 0), 0),
+      appwriteTotal: b.files.length,
+      sha256ofIndex: crypto.createHash("sha256").update(index).digest("hex"),
+    };
     files += b.files.length;
   }
+  // Sama bentuknya dengan storage/manifest.json hasil export-storage (copy-storage/reconcile membacanya).
+  put(
+    dir("storage", "manifest.json"),
+    JSON.stringify(
+      {
+        source: { endpointHost: "fixture.example.test", projectId: FIXTURE_PROJECT_ID },
+        appwrite: "staging",
+        startedAt: now,
+        finishedAt: now,
+        buckets: sbuckets,
+        totals: { files, bytes: Object.values(sbuckets).reduce((n, e) => n + e.bytes, 0), failed: 0 },
+        complete: true,
+      },
+      null,
+      2,
+    ),
+  );
   put(dir("expected.json"), JSON.stringify(data.expected, null, 2));
   return { tables: ALL_TABLE_IDS.length, rows, authUsers: data.authUsers.length, files };
 }

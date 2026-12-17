@@ -99,10 +99,12 @@ export interface RowCountInput {
   rejects: number;
   /** Baris sumber yang sah dibuang karena digabung (campaign_briefs v1+v2: v2 menang). */
   merged: number;
+  /** Baris target yang sengaja dibuat transform-load tanpa sumber (backfill user_storage_usage). Default 0. */
+  backfilled?: number;
 }
 
 export interface RowCountResult {
-  /** target + rejects + merged. */
+  /** (target - backfilled) + rejects + merged. */
   accounted: number;
   /** source - accounted. 0 = cocok; > 0 baris hilang; < 0 target kelebihan. */
   diff: number;
@@ -110,7 +112,7 @@ export interface RowCountResult {
 }
 
 export function rowCountDiff(i: RowCountInput): RowCountResult {
-  const accounted = i.target + i.rejects + i.merged;
+  const accounted = i.target - (i.backfilled ?? 0) + i.rejects + i.merged;
   const diff = i.source - accounted;
   return { accounted, diff, ok: diff === 0 };
 }
@@ -341,10 +343,10 @@ export const LEDGER_ORPHAN_SQL =
   `else true end)) ` +
   `select (select count(*) from o)::int as n, array(select id from o order by id limit 50) as ids`;
 
-/** user_files -> objek Storage (`<user_id>/<storage_file_id>.<ext>` di bucket yang sama). */
+/** user_files aktif -> objek Storage: `storage_file_id` = path objek (`<user_id>/<legacy_file_id>.<ext>`) di bucket yang sama (semantik app: src/server/files). */
 export const USER_FILES_STORAGE_ORPHAN_SQL =
-  `with o as (select f.id from public.user_files f where not exists (select 1 from storage.objects x ` +
-  `where x.bucket_id = f.bucket_id and starts_with(x.name, f.user_id::text || '/' || f.storage_file_id || '.'))) ` +
+  `with o as (select f.id from public.user_files f where f.status = 'active' and not exists (select 1 from storage.objects x ` +
+  `where x.bucket_id = f.bucket_id and x.name = f.storage_file_id)) ` +
   `select (select count(*) from o)::int as n, array(select id from o order by id limit 50) as ids`;
 
 // ---------------------------------------------------------------------------------------------

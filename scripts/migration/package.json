@@ -14,7 +14,10 @@
     "copy-storage": "node copy-storage.ts",
     "reconcile": "node reconcile.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"**/__tests__/*.test.ts\""
+    "test": "node --test \"**/__tests__/*.test.ts\"",
+    "reset-target": "node reset-target.ts",
+    "make-fixture": "node make-fixture.ts",
+    "test:int": "node --test --test-concurrency=1 \"**/__tests__/*.test.ts\""
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.0",

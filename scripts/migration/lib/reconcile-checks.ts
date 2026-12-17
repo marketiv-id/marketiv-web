@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 /**
  * Cek reconcile (ID tetap): a-rows, b-wallet, c-escrow-held, d-payments-paid, e-withdrawals-open,
  * f-storage-files, g-urls, h-orphans, i-cutover-preflight, j-rejects, k-health.
@@ -117,6 +119,21 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
     lostByTable.set(t.pg, new Set(mergeLosers(lists)));
   }
   const rejectsPer = distinctRejectsPerTable(scope.rows, lostByTable);
+  // Baris target tanpa sumber yang SENGAJA dibuat transform-load (backfill kuota); dibaca dari laporan transform run ini.
+  const backfilledBy = new Map<string, number>();
+  try {
+    const dir = opts.run.p("reports");
+    // Run ulang (idempoten) melaporkan backfill 0: ambil nilai TERBESAR di antara semua laporan transform run ini.
+    for (const f of fs.readdirSync(dir).filter((x) => /^transform-load-.*\.json$/.test(x))) {
+      const rep = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as { tables?: Record<string, { notes?: Record<string, number> }> };
+      for (const [tbl, v] of Object.entries(rep.tables ?? {})) {
+        const n = v.notes?.backfill_dibuat;
+        if (typeof n === "number" && n > (backfilledBy.get(tbl) ?? 0)) backfilledBy.set(tbl, n);
+      }
+    }
+  } catch {
+    // tanpa laporan transform: tidak ada backfill yang diakui (selisih tetap terlihat)
+  }
 
   for (const t of TABLES) {
     if (t.pg in NOT_MIGRATED_TABLES) {
@@ -140,10 +157,11 @@ export async function checkRows(ctx: CheckCtx): Promise<Check> {
     const target = await countRows(opts.db, t.pg);
     const rejects = rejectsPer.get(t.pg)?.size ?? 0;
     const merged = lostByTable.get(t.pg)?.size ?? 0;
-    const r = rowCountDiff({ source, target, rejects, merged });
+    const backfilled = backfilledBy.get(t.pg) ?? 0;
+    const r = rowCountDiff({ source, target, rejects, merged, backfilled });
     expected[t.pg] = source;
     actual[t.pg] = r.accounted;
-    const line = `${t.pg}: sumber=${source} target=${target} rejects=${rejects}${t.dedupBy ? ` gabungan=${merged}` : ""}`;
+    const line = `${t.pg}: sumber=${source} target=${target} rejects=${rejects}${t.dedupBy ? ` gabungan=${merged}` : ""}${backfilled ? ` backfill=${backfilled}` : ""}`;
     if (r.ok) items.push(`OK ${line}`);
     else flag(`${line} selisih=${r.diff}`);
   }
