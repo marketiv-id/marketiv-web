@@ -116,6 +116,8 @@ if (missing.length) throw new Error(`Env wajib belum diset: ${missing.join(", ")
 
 const ENDPOINT = (arg("--endpoint") || process.env.APPWRITE_ENDPOINT || "https://sgp.cloud.appwrite.io/v1").replace(/\/+$/, "");
 const PROJECT = process.env.APPWRITE_PROJECT_ID;
+if (!/^https:\/\/([a-z0-9-]+\.)*cloud\.appwrite\.io(\/|$)/.test(ENDPOINT)) { console.error("APPWRITE_ENDPOINT harus https://<region>.cloud.appwrite.io"); process.exit(3); }
+if (PROJECT !== "6a8c45ef0023ae195594") { console.error("APPWRITE_PROJECT_ID bukan project produksi yang diizinkan (6a8c45ef0023ae195594)"); process.exit(3); }
 const KEY = process.env.APPWRITE_API_KEY;
 const DB = process.env.APPWRITE_DATABASE_ID;
 

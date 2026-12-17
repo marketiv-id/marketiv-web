@@ -102,7 +102,7 @@ jobs:
           export MIGRATION_DATA_ROOT="$BACKUP_OUT_ROOT" BACKUP_WRITE_COUNTS=0
           unset SUPABASE_DB_URL
           scripts/migration/backup-supabase/backup-local.sh prod
-          ls -l "$BACKUP_OUT_ROOT/backups"
+          ls "$BACKUP_OUT_ROOT/backups" | sed "s/.*/(berkas terenkripsi tersedia)/" | head -1
 
       - name: Unggah artifact (hanya file terenkripsi)
         uses: actions/upload-artifact@v4
@@ -179,7 +179,7 @@ jobs:
           assert_age_file "$out"
           (cd "$BACKUP_OUT_ROOT" && sha256sum -- "$(basename "$out")" > "$(basename "$out").sha256")
           rm -rf "$work"
-          ls -l "$BACKUP_OUT_ROOT"
+          ls "$BACKUP_OUT_ROOT" | sed "s/.*/(berkas terenkripsi tersedia)/" | head -1
 
       - name: Unggah artifact (hanya file terenkripsi)
         uses: actions/upload-artifact@v4

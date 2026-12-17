@@ -83,5 +83,5 @@ chmod 600 "$OUT.sha256"
 rm -rf -- "$WORK" # plaintext hilang sebelum ringkasan
 SIZE="$(stat -c %s -- "$OUT")"
 echo "OK backup terenkripsi: $OUT" >&2
-echo "   ukuran=${SIZE}B entri_toc=$ENTRIES tabel_data_public=$DATA_PUBLIC label=$LABEL" >&2
+if [ -z "${CI:-}" ]; then echo "   ukuran=${SIZE}B entri_toc=$ENTRIES tabel_data_public=$DATA_PUBLIC label=$LABEL" >&2; else echo "   backup terenkripsi dibuat (label=$LABEL); metrik tidak dicetak di CI (log publik)" >&2; fi
 echo "$OUT"

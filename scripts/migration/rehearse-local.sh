@@ -3,6 +3,7 @@
 # Mencatat durasi tiap skrip. Tidak menyentuh jaringan eksternal. Pemakaian:
 #   ./rehearse-local.sh <label> [--anomalies] [--synthetic-ledger --scale N] [--reset] [--rerun <run-dir>]
 set -uo pipefail
+umask 077
 cd "$(dirname "$0")"
 export PATH="$HOME/.brew/bin:$HOME/.brew/opt/postgresql@17/bin:$PATH"
 ROOT="${MIGRATION_DATA_ROOT:-$HOME/migration-data}"

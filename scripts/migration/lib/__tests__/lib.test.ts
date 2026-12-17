@@ -28,16 +28,24 @@ const withEnv = (env: Record<string, string | undefined>, fn: () => void) => {
   }
 };
 
-test("guard: staging butuh pin, URL cocok, dan --confirm-ref sama", () => {
-  withEnv({ SUPABASE_STAGING_REF: REF }, () => {
+test("guard: staging = ref terkunci, URL https persis, --confirm-ref sama; env hanya boleh sama", () => {
+  withEnv({ SUPABASE_STAGING_REF: undefined }, () => {
     assert.doesNotThrow(() => assertSupabaseTarget({ target: "staging", supabaseUrl: `https://${REF}.supabase.co`, confirmRef: REF }));
-    // tautologi lama: confirm-ref = ref dari URL prod tetap harus ditolak
+    // tautologi lama: confirm-ref = ref dari URL prod harus ditolak
     assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: "https://prodprodprodprodprod.supabase.co", confirmRef: "prodprodprodprodprod" }), GuardError);
     assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: `https://${REF}.supabase.co`, confirmRef: "lain" }), GuardError);
     assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: `https://${REF}.supabase.co` }), GuardError);
+    // host menipu / skema salah
+    for (const bad of [`https://${REF}.evil.com`, `http://${REF}.supabase.co`, `https://${REF}.supabase.co.evil.com`, `https://u:p@${REF}.supabase.co`, `https://evil.com/${REF}.supabase.co`]) {
+      assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: bad, confirmRef: REF }), GuardError, bad);
+    }
   });
-  withEnv({ SUPABASE_STAGING_REF: undefined }, () => {
-    assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: `https://${REF}.supabase.co`, confirmRef: REF }), GuardError);
+  // salah salin env ke ref prod tidak menggeser guard
+  withEnv({ SUPABASE_STAGING_REF: "prodprodprodprodprod" }, () => {
+    assert.throws(() => assertSupabaseTarget({ target: "staging", supabaseUrl: "https://prodprodprodprodprod.supabase.co", confirmRef: "prodprodprodprodprod" }), GuardError);
+  });
+  withEnv({ SUPABASE_STAGING_REF: REF }, () => {
+    assert.doesNotThrow(() => assertSupabaseTarget({ target: "staging", supabaseUrl: `https://${REF}.supabase.co`, confirmRef: REF }));
   });
 });
 
@@ -53,11 +61,26 @@ test("guard: local hanya localhost; exit code 3; pesan tanpa nilai env", () => {
   }
 });
 
-test("guard: db url staging harus memuat ref terpin", () => {
-  withEnv({ SUPABASE_STAGING_REF: REF }, () => {
+test("guard: db url staging = host/user efektif staging; bypass query/substring/multihost ditolak", () => {
+  const PROD = "abcdefghijklmnopqrst";
+  withEnv({ SUPABASE_STAGING_REF: undefined }, () => {
     assert.doesNotThrow(() => assertDbUrl({ target: "staging", dbUrl: `postgresql://postgres.${REF}:pw@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres` }));
     assert.doesNotThrow(() => assertDbUrl({ target: "staging", dbUrl: `postgresql://postgres:pw@db.${REF}.supabase.co:5432/postgres` }));
-    assert.throws(() => assertDbUrl({ target: "staging", dbUrl: "postgresql://postgres.abcdefghijklmnopqrst:pw@h.pooler.supabase.com:5432/postgres" }), GuardError);
+    for (const bad of [
+      "postgresql://postgres.abcdefghijklmnopqrst:pw@h.pooler.supabase.com:5432/postgres",
+      `postgresql://postgres:x@db.${REF}.supabase.co/postgres?host=db.${PROD}.supabase.co`,
+      `postgresql://postgres:x@db.${REF}.supabase.co/postgres?hostaddr=1.2.3.4`,
+      `postgresql://postgres.${REF}:x@evil.com/db`,
+      `postgresql://postgres.${REF}:x@db.${PROD}.supabase.co/db`,
+      `postgresql://postgres:x@db.${REF}.evil.com/db`,
+      `postgresql://postgres:x@a.com,db.${REF}.supabase.co/db`,
+      `postgresql://postgres:x@db.${REF}.supabase.co/db?user=postgres.${PROD}`,
+    ]) {
+      assert.throws(() => assertDbUrl({ target: "staging", dbUrl: bad }), GuardError, bad);
+    }
+    assert.doesNotThrow(() => assertDbUrl({ target: "local", dbUrl: "postgresql://postgres@127.0.0.1:54329/postgres" }));
+    assert.throws(() => assertDbUrl({ target: "local", dbUrl: "postgresql://u@127.0.0.1/db?host=evil.com" }), GuardError);
+    assert.throws(() => assertDbUrl({ target: "local", dbUrl: "postgresql://u@evil.com/db" }), GuardError);
   });
 });
 

@@ -2,7 +2,7 @@ import { Client, Query, Storage, TablesDB, Users } from "node-appwrite";
 import { EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
 
 import { requireEnv } from "./env.ts";
-import { assertAppwriteProject } from "./guard.ts";
+import { assertAppwriteEndpoint, assertAppwriteProject } from "./guard.ts";
 
 export { Query };
 
@@ -25,6 +25,7 @@ export function createAppwrite(kind: "prod" | "staging"): AppwriteCtx {
   const projectId = env[`${p}PROJECT_ID`];
   const apiKey = env[`${p}API_KEY`];
   assertAppwriteProject(projectId, kind);
+  assertAppwriteEndpoint(endpoint);
   const databaseId = (kind === "staging" ? process.env.APPWRITE_STAGING_DATABASE_ID : undefined) ?? requireEnv("APPWRITE_DATABASE_ID").APPWRITE_DATABASE_ID;
   if (process.env.HTTPS_PROXY || process.env.https_proxy) setGlobalDispatcher(new EnvHttpProxyAgent());
   const client = new Client().setEndpoint(endpoint).setProject(projectId).setKey(apiKey);
