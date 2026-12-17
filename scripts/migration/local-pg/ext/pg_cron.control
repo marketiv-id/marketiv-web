@@ -1,0 +1,7 @@
+# LOCAL-PG STUB: pengganti pg_cron untuk harness Postgres lokal (scripts/migration/local-pg).
+# BUKAN pg_cron asli: job hanya dicatat di cron.job, tidak pernah dijalankan.
+comment = 'LOCAL-PG STUB pg_cron (hanya mencatat job, tidak menjalankan)'
+default_version = '1.6'
+module_pathname = ''
+relocatable = false
+schema = pg_catalog
