@@ -11,6 +11,8 @@ const suspend = await import("../users/[userId]/suspend/route");
 const unsuspend = await import("../users/[userId]/unsuspend/route");
 const verifyKyc = await import("../users/[userId]/verify-kyc/route");
 const appealReview = await import("../appeals/[appealId]/review/route");
+const refundEscrow = await import("../orders/[orderId]/refund-escrow/route");
+const refundQueue = await import("../escrow-refund-queue/route");
 
 const ADMIN_ID = "33333333-3333-3333-3333-333333333333";
 const TARGET = "44444444-4444-4444-4444-444444444444";
@@ -132,5 +134,51 @@ describe("aksi admin terhadap user + banding", () => {
     expect((await appealReview.POST(post({ decision: "approved", note: "ok" }), params({ appealId: "apl-1" }))).status).toBe(200);
     db.setRpc("admin_review_appeal", () => rpcError("P0001", "Appeal is already decided"));
     expect((await appealReview.POST(post({ decision: "rejected" }), params({ appealId: "apl-1" }))).status).toBe(409);
+  });
+});
+
+describe("refund escrow tertahan (M-007)", () => {
+  const call = (body: unknown, orderId = "ord-1") => refundEscrow.POST(post(body), params({ orderId }));
+
+  it("403 bukan admin; 400 tanpa alasan; RPC tidak dipanggil", async () => {
+    db.setAuthUser({ id: "c1", app_metadata: {} });
+    db.tables.users = [{ id: "c1", role: "creator", status: "active" }];
+    expect((await call({ reason: "x" })).status).toBe(403);
+    loginAsAdmin();
+    const res = await call({ reason: "   " });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "Alasan refund wajib diisi." });
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it("200: argumen RPC admin_refund_escrow dari sesi admin", async () => {
+    loginAsAdmin();
+    let args: Record<string, unknown> = {};
+    db.setRpc("admin_refund_escrow", (a) => {
+      args = a;
+      return { status: "refunded", orderId: "ord-1", escrowId: "e1", amount: 70000 };
+    });
+    const res = await call({ reason: " Tidak sesuai brief " });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "refunded", amount: 70000 });
+    expect(args).toEqual({ p_admin_id: ADMIN_ID, p_order_id: "ord-1", p_reason: "Tidak sesuai brief" });
+  });
+
+  it("409 deliverable terbaru belum invalid, 404 order tidak ada", async () => {
+    loginAsAdmin();
+    db.setRpc("admin_refund_escrow", () => rpcError("P0001", "Refund hanya untuk order yang deliverable terbarunya divalidasi invalid oleh Admin."));
+    expect((await call({ reason: "x" })).status).toBe(409);
+    db.setRpc("admin_refund_escrow", () => rpcError("P0002", "Order tidak ditemukan."));
+    expect((await call({ reason: "x" })).status).toBe(404);
+  });
+
+  it("antrean: daftar dari RPC + total; null → kosong", async () => {
+    loginAsAdmin();
+    db.setRpc("admin_stuck_escrow_queue", () => [{ orderId: "ord-1", amount: 70000 }]);
+    const res = await refundQueue.GET(new Request("http://admin.test/api/admin/escrow-refund-queue"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ items: [{ orderId: "ord-1", amount: 70000 }], total: 1 });
+    db.setRpc("admin_stuck_escrow_queue", () => null);
+    expect(await (await refundQueue.GET(new Request("http://admin.test/api/admin/escrow-refund-queue"))).json()).toEqual({ items: [], total: 0 });
   });
 });

@@ -5,7 +5,7 @@ import { stubFetch } from "@/test/fetch-mock";
 const createExecution = vi.fn();
 vi.mock("@/lib/admin/appwrite", () => ({ functions: { createExecution }, FUNCTION_IDS: {} }));
 
-const { reviewRateCardDeliverable } = await import("./service");
+const { reviewRateCardDeliverable, getStuckEscrowQueue, refundStuckEscrow } = await import("./service");
 let api: ReturnType<typeof stubFetch>;
 
 describe("reviewRateCardDeliverable (route)", () => {
@@ -34,5 +34,25 @@ describe("reviewRateCardDeliverable (route)", () => {
   it("deliverableId kosong → 400 tanpa request", async () => {
     await expect(reviewRateCardDeliverable("", "valid", "")).rejects.toMatchObject({ statusCode: 400 });
     expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe("escrow tertahan (M-007)", () => {
+  beforeEach(() => {
+    api = stubFetch();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("GET antrean → items", async () => {
+    api.respond(200, { items: [{ orderId: "o1", amount: 70000 }], total: 1 });
+    await expect(getStuckEscrowQueue()).resolves.toEqual([{ orderId: "o1", amount: 70000 }]);
+    expect(api.calls).toEqual([{ url: "/api/admin/escrow-refund-queue", method: "GET" }]);
+  });
+
+  it("POST refund dengan orderId di path dan alasan di body", async () => {
+    api.respond(200, { status: "refunded", orderId: "o1", escrowId: "e1", amount: 70000 });
+    await expect(refundStuckEscrow("o1", "Tidak sesuai")).resolves.toMatchObject({ status: "refunded" });
+    expect(api.calls).toEqual([{ url: "/api/admin/orders/o1/refund-escrow", method: "POST" }]);
+    expect(JSON.parse(String((api.fn.mock.calls[0][1] as RequestInit).body))).toEqual({ reason: "Tidak sesuai" });
   });
 });

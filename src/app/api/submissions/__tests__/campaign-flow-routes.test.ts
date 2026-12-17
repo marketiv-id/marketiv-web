@@ -24,7 +24,6 @@ vi.mock("@/server/campaign-flow/fraud", () => ({ runFraudPrecheck: mocks.prechec
 import { POST as briefPost } from "@/app/api/ai/brief/route";
 import { DELETE as unclaimDelete, POST as claimPost } from "@/app/api/campaigns/[campaignId]/claim/route";
 import { POST as submitPost } from "@/app/api/campaigns/[campaignId]/submissions/route";
-import { POST as reviewPost } from "@/app/api/submissions/[submissionId]/review/route";
 
 const CREATOR = "c1111111-1111-4111-8111-111111111111";
 const ADMIN = "d4444444-4444-4444-8444-444444444444";
@@ -130,45 +129,6 @@ describe("POST /api/campaigns/[campaignId]/submissions", () => {
 
   it("400 body rusak", async () => {
     expect((await submitPost(req("POST", "{rusak"), params({ campaignId: "c1" }))).status).toBe(400);
-  });
-});
-
-describe("POST /api/submissions/[submissionId]/review", () => {
-  it("admin (app_metadata + users.role) → p_as_admin true", async () => {
-    signedIn(ADMIN, "admin", "admin");
-    mocks.db.setRpc("review_submission", (a) => ({ success: true, campaignId: "c1", status: a.p_decision }));
-    const res = await reviewPost(req("POST", { status: "approved", views: 1500 }), params({ submissionId: "s1" }));
-    expect(res.status).toBe(200);
-    expect(mocks.db.rpc.mock.calls[0][1]).toMatchObject({ p_reviewer_id: ADMIN, p_as_admin: true, p_views: 1500 });
-  });
-
-  it("UMKM / admin tanpa app_metadata → p_as_admin false → 403 dari RPC", async () => {
-    signedIn("u-umkm", "umkm");
-    mocks.db.setRpc("review_submission", (a) => {
-      if (!a.p_as_admin) throw rpcError("42501", "Akses ditolak: Hanya Admin Marketiv yang dapat memvalidasi submission.");
-      return { success: true };
-    });
-    expect((await reviewPost(req("POST", { status: "rejected" }), params({ submissionId: "s1" }))).status).toBe(403);
-    signedIn(ADMIN, "admin"); // tanpa app_metadata.role
-    expect((await reviewPost(req("POST", { status: "rejected" }), params({ submissionId: "s1" }))).status).toBe(403);
-  });
-
-  it("400 approve tanpa views", async () => {
-    signedIn(ADMIN, "admin", "admin");
-    expect((await reviewPost(req("POST", { status: "approved" }), params({ submissionId: "s1" }))).status).toBe(400);
-    expect(mocks.db.rpc).not.toHaveBeenCalled();
-  });
-
-  it("404 submission tidak ada / 409 sudah direview", async () => {
-    signedIn(ADMIN, "admin", "admin");
-    mocks.db.setRpc("review_submission", () => {
-      throw rpcError("P0002", "Submission tidak ditemukan.");
-    });
-    expect((await reviewPost(req("POST", { status: "rejected" }), params({ submissionId: "s1" }))).status).toBe(404);
-    mocks.db.setRpc("review_submission", () => {
-      throw rpcError("P0001", "Submission ini sudah pernah direview.");
-    });
-    expect((await reviewPost(req("POST", { status: "rejected" }), params({ submissionId: "s1" }))).status).toBe(409);
   });
 });
 

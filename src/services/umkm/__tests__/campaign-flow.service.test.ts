@@ -21,7 +21,7 @@ vi.mock("@/services/auth/session.service", () => ({
 
 import { FunctionExecutionError } from "@/lib/api/call-api";
 
-import { generateCampaignBriefFromAppwrite, reviewSubmissionInAppwrite } from "../umkm-appwrite.service";
+import { generateCampaignBriefFromAppwrite } from "../umkm-appwrite.service";
 
 const brief = {
   objective: "Awareness",
@@ -31,7 +31,7 @@ const brief = {
   doAndDont: { do: ["a"], dont: ["b"] },
 };
 
-describe("UMKM — AI brief & review submission (Fase 7)", () => {
+describe("UMKM — AI brief (Fase 7)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.userId = "umkm-1";
@@ -61,27 +61,5 @@ describe("UMKM — AI brief & review submission (Fase 7)", () => {
       code: "server",
       error: "Fitur AI belum dikonfigurasi.",
     });
-  });
-
-  it("review approve → views ikut, notes opsional", async () => {
-    mocks.callApi.mockResolvedValueOnce({ success: true, campaignId: "c1", status: "approved" });
-    await expect(
-      reviewSubmissionInAppwrite({ submissionId: "s1", status: "approved", views: 1200 }),
-    ).resolves.toEqual({ success: true, data: null });
-    expect(mocks.callApi).toHaveBeenCalledWith("reviewSubmission", { submissionId: "s1", status: "approved", views: 1200 });
-  });
-
-  it("review reject → tanpa views, notes dikirim", async () => {
-    mocks.callApi.mockResolvedValueOnce({ success: true });
-    await reviewSubmissionInAppwrite({ submissionId: "s1", status: "rejected", views: 99, notes: "tidak sesuai" });
-    expect(mocks.callApi).toHaveBeenCalledWith("reviewSubmission", { submissionId: "s1", status: "rejected", notes: "tidak sesuai" });
-  });
-
-  it("review oleh non-admin → forbidden dengan pesan RPC", async () => {
-    const message = "Akses ditolak: Hanya Admin Marketiv yang dapat memvalidasi submission.";
-    mocks.callApi.mockRejectedValueOnce(new FunctionExecutionError(message, 403, "forbidden"));
-    await expect(
-      reviewSubmissionInAppwrite({ submissionId: "s1", status: "rejected", views: 0 }),
-    ).resolves.toMatchObject({ success: false, code: "forbidden", error: message });
   });
 });

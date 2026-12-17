@@ -28,6 +28,9 @@ export const ADMIN_API_ROUTES = {
   unsuspendUser: { method: "POST", path: "/api/admin/users/:userId/unsuspend" },
   verifyUserKyc: { method: "POST", path: "/api/admin/users/:userId/verify-kyc" },
   reviewAppeal: { method: "POST", path: "/api/admin/appeals/:appealId/review" },
+  // M-007 — refund escrow yang tertahan setelah validasi invalid
+  getAdminEscrowRefundQueue: { method: "GET", path: "/api/admin/escrow-refund-queue" },
+  refundStuckEscrow: { method: "POST", path: "/api/admin/orders/:orderId/refund-escrow" },
 } as const satisfies Record<string, { method: "GET" | "POST"; path: string }>;
 
 export type AdminApiName = keyof typeof ADMIN_API_ROUTES;
