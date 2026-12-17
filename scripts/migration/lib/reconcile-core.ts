@@ -146,21 +146,18 @@ export interface RejectRow {
   created_at?: string | Date | null;
 }
 
-/** auto: run_id = run ini bila ada barisnya, kalau tidak run terbaru. all: semua run. selain itu: run_id persis. */
+/**
+ * auto (default): HANYA reject dengan run_id = run ini; tak ada reject run ini = tak ada reject (tanpa fallback ke
+ * run lain, supaya reject basi dari run lama tidak bisa menutup selisih run ini). all: semua run (eksplisit).
+ * selain itu: run_id persis.
+ */
 export function scopeRejects(rows: RejectRow[], scope: string, runId: string): { rows: RejectRow[]; runIds: string[]; desc: string } {
   const runIds = (xs: RejectRow[]): string[] => [...new Set(xs.map((r) => r.run_id))].sort();
   if (scope === "all") return { rows, runIds: runIds(rows), desc: "semua run" };
-  if (scope !== "auto") {
-    const sel = rows.filter((r) => r.run_id === scope);
-    return { rows: sel, runIds: runIds(sel), desc: `run ${scope}` };
-  }
-  const own = rows.filter((r) => r.run_id === runId);
-  if (own.length > 0) return { rows: own, runIds: [runId], desc: `run ini (${runId})` };
-  if (rows.length === 0) return { rows: [], runIds: [], desc: "tidak ada reject" };
-  const ts = (r: RejectRow): number => (r.created_at ? new Date(r.created_at).getTime() : 0);
-  const latest = [...rows].sort((a, b) => ts(b) - ts(a) || (a.run_id < b.run_id ? 1 : -1))[0].run_id;
-  const sel = rows.filter((r) => r.run_id === latest);
-  return { rows: sel, runIds: [latest], desc: `run terbaru (${latest})` };
+  const id = scope === "auto" ? runId : scope;
+  const sel = rows.filter((r) => r.run_id === id);
+  const label = scope === "auto" ? `run ini (${id})` : `run ${id}`;
+  return { rows: sel, runIds: runIds(sel), desc: sel.length > 0 ? label : `${label}: tidak ada reject` };
 }
 
 export interface RejectGroup {
@@ -201,6 +198,30 @@ export function distinctRejectsPerTable(rows: RejectRow[], exclude: ReadonlyMap<
   return out;
 }
 
+/**
+ * Pisahkan reject per tabel kanonik menjadi (1) HILANG: source_id TIDAK ada di target -> boleh menjelaskan baris
+ * sumber yang hilang, dan (2) PARSIAL: source_id ada di target (baris tetap termuat; reject hanya flag kolom/tahap,
+ * mis. conversations.offer_id fk, user_files shared_with_order, wallet_* flag) -> TIDAK boleh dihitung sebagai hilang.
+ * `exclude` = ID yang sudah dijelaskan lain (kalah gabung).
+ */
+export function classifyRejects(
+  rows: RejectRow[],
+  targetIds: ReadonlyMap<string, ReadonlySet<string>>,
+  exclude: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+): { missing: Map<string, Set<string>>; partial: Map<string, Set<string>> } {
+  const missing = new Map<string, Set<string>>();
+  const partial = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const table = normalizeSourceTable(r.source_table) ?? `?${r.source_table}`;
+    if (exclude.get(table)?.has(r.source_id)) continue;
+    const dest = targetIds.get(table)?.has(r.source_id) ? partial : missing;
+    const set = dest.get(table) ?? new Set<string>();
+    set.add(r.source_id);
+    dest.set(table, set);
+  }
+  return { missing, partial };
+}
+
 export interface AllowEntry {
   table: string;
   /** `*` = semua alasan. */
@@ -224,8 +245,14 @@ export function parseAllowReject(spec: string | undefined): AllowEntry[] {
     });
 }
 
+/** Alasan persis, `*`, atau awalan sebelum ":" (sama dengan transform-load: `unique_violation` mengizinkan `unique_violation:*`). */
 export function isRejectAllowed(allow: readonly AllowEntry[], table: string, reason: string): boolean {
-  return allow.some((a) => (a.table === "*" || a.table === table) && (a.reason === "*" || a.reason === reason));
+  return allow.some((a) => (a.table === "*" || a.table === table) && (a.reason === "*" || a.reason === reason || reason.startsWith(`${a.reason}:`)));
+}
+
+/** Entri yang mengizinkan semua alasan/tabel (`tabel:*` atau `*:*`). Ditolak di mode --cutover. */
+export function wildcardAllows(allow: readonly AllowEntry[]): AllowEntry[] {
+  return allow.filter((a) => a.table === "*" || a.reason === "*");
 }
 
 // ---------------------------------------------------------------------------------------------
