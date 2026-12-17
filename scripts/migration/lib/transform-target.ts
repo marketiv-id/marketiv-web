@@ -73,6 +73,10 @@ export interface TargetDb {
   linkConversationOffers(pairs: [string, string][]): Promise<UpdateOutcome>;
   /** user_files.shared_with_order_id. pairs = [userFileId, orderId]. */
   shareUserFiles(pairs: [string, string][]): Promise<UpdateOutcome>;
+  /** Nilai kolom `cols` baris-baris `ids` di target (untuk melindungi kolom hasil copy-storage saat --refresh). */
+  readCurrent(table: string, ids: string[], cols: string[]): Promise<Map<string, Record<string, unknown>>>;
+  /** Subset `ids` yang ada di tabel (kolom id). */
+  existingIds(table: string, ids: string[]): Promise<Set<string>>;
   readLedger(): Promise<LedgerRowLite[]>;
   /** uuid user yang ada di public.users DAN legacy_user_map. */
   readMigratedUserIds(): Promise<string[]>;
@@ -375,6 +379,18 @@ export class PgTarget implements TargetDb {
     );
   }
 
+  async readCurrent(table: string, ids: string[], cols: string[]): Promise<Map<string, Record<string, unknown>>> {
+    if (ids.length === 0 || cols.length === 0) return new Map();
+    const res = await this.query(`SELECT id, ${cols.map(q).join(", ")} FROM public.${q(table)} WHERE id = ANY($1::text[])`, [ids]);
+    return new Map(res.rows.map((r: Record<string, unknown>) => [String(r.id), r]));
+  }
+
+  async existingIds(table: string, ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const res = await this.query(`SELECT id FROM public.${q(table)} WHERE id = ANY($1::text[])`, [ids]);
+    return new Set(res.rows.map((r: { id: string }) => r.id));
+  }
+
   async readLedger(): Promise<LedgerRowLite[]> {
     const res = await this.query("SELECT user_id::text AS user_id, type, amount::text AS amount FROM public.transactions");
     return res.rows.map((r: { user_id: string; type: string; amount: string }) => ({ userId: r.user_id, type: r.type, amount: Number(r.amount) }));
@@ -531,6 +547,26 @@ export class RestTarget implements TargetDb {
 
   shareUserFiles(pairs: [string, string][]): Promise<UpdateOutcome> {
     return this.updateEach("user_files", pairs, (a, b) => ({ patch: { shared_with_order_id: b }, idCol: "id", nullCol: "shared_with_order_id" }));
+  }
+
+  async readCurrent(table: string, ids: string[], cols: string[]): Promise<Map<string, Record<string, unknown>>> {
+    const out = new Map<string, Record<string, unknown>>();
+    for (let i = 0; i < ids.length && cols.length > 0; i += 100) {
+      const { data, error } = await this.db.from(table).select(["id", ...cols].join(",")).in("id", ids.slice(i, i + 100));
+      if (error) this.fail(`baca ${table}`, error);
+      for (const r of (data ?? []) as unknown as Record<string, unknown>[]) out.set(String(r.id), r);
+    }
+    return out;
+  }
+
+  async existingIds(table: string, ids: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data, error } = await this.db.from(table).select("id").in("id", ids.slice(i, i + 100));
+      if (error) this.fail(`baca ${table}`, error);
+      for (const r of (data ?? []) as unknown as { id: string }[]) out.add(String(r.id));
+    }
+    return out;
   }
 
   async readLedger(): Promise<LedgerRowLite[]> {

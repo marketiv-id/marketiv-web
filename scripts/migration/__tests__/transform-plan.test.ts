@@ -229,3 +229,71 @@ test("tabel tanpa file sumber → 0 baris tanpa error; baris tanpa $id ditolak",
   const bad = planTable(tableByPg("appeals")!, ctxOf({ appeals: [{ userId: "aw_u1", $createdAt: "2026-09-01T00:00:00.000Z", $updatedAt: "2026-09-01T00:00:00.000Z" }] }));
   assert.deepEqual(bad.rejects.map((r) => r.reason), ["id_kosong"]);
 });
+
+test("L8/R2 (C11): dedupe triple dijalankan SETELAH validasi user: baris sah milik user lain tetap dimuat; duplikat sah → yang terawal menang", () => {
+  const tx = (id: string, user: string, at: string, extra: Row = {}): Row => ({
+    ...sys(id, { $createdAt: at }),
+    userId: user,
+    amount: 10,
+    type: "payment",
+    referenceType: "order",
+    referenceId: "o_c11",
+    status: "completed",
+    ...extra,
+  });
+  const plan = planTable(
+    tableByPg("transactions")!,
+    ctxOf({
+      transactions: [
+        tx("t_ghost", "aw_tidak_ada", "2026-09-01T00:00:00.000Z"), // terawal tapi user tak dikenal → ditolak
+        tx("t_valid", "aw_u1", "2026-09-02T00:00:00.000Z"), // harus tetap dimuat
+        tx("t_dup", "aw_u2", "2026-09-03T00:00:00.000Z"), // duplikat sah → kalah dari t_valid
+      ],
+    }),
+  );
+  assert.deepEqual(plan.rows.map((r) => r.id), ["t_valid"]);
+  assert.deepEqual(plan.rejects.map((r) => `${r.sourceId}:${r.reason}`).sort(), [
+    "t_dup:unique_violation:transactions_reference_type_reference_id_type_key",
+    "t_ghost:user_tidak_dikenal:user_id",
+  ]);
+});
+
+test("S3 pada plan: refund failed 500 dan withdrawal failed tanpa reversal tidak dimuat", () => {
+  const plan = planTable(
+    tableByPg("transactions")!,
+    ctxOf({
+      transactions: [
+        sys("rf", { userId: "aw_u1", amount: 500, type: "refund", referenceType: "escrow", referenceId: "e1", status: "failed" }),
+        sys("wf", { userId: "aw_u1", amount: 4000, type: "withdrawal", referenceType: "withdrawal", referenceId: "w1", status: "failed", $createdAt: "2026-09-02T00:00:00.000Z" }),
+        sys("ok", { userId: "aw_u1", amount: 1, type: "payment", referenceType: "order", referenceId: "o1", status: "completed", $createdAt: "2026-09-03T00:00:00.000Z" }),
+      ],
+    }),
+  );
+  assert.deepEqual(plan.rows.map((r) => r.id), ["ok"]);
+  assert.deepEqual(plan.rejects.map((r) => r.reason).sort(), ["kredit_belum_selesai", "withdrawal_gagal_tanpa_reversal"]);
+});
+
+test("R4b: kolom user NULLABLE (withdrawals.processed_by) tak dikenal → null + catatan, baris uang tidak ditolak; NOT NULL tetap ditolak", () => {
+  const plan = planTable(
+    tableByPg("withdrawals")!,
+    ctxOf({ withdrawals: [sys("w1", { userId: "aw_u1", amount: 5, payoutMethod: "bank", providerName: "B", accountNumber: "1", accountName: "A", status: "succeeded", processed_by: "aw_tidak_ada" })] }),
+  );
+  assert.equal(plan.rejects.length, 0);
+  assert.ok(!("processed_by" in plan.rows[0]));
+  assert.equal(plan.notes.user_nullable_tak_dikenal, 1);
+  const val = planTable(
+    tableByPg("ratecard_deliverable_validations")!,
+    ctxOf({ ratecard_deliverable_validations: [sys("v1", { deliverableId: "d", orderId: "o", deliverableVersion: 1, sourceSnapshot: "storage", evidenceUrlSnapshot: "x", status: "valid", reviewedBy: "aw_tidak_ada" })] }),
+  );
+  assert.deepEqual(val.rejects.map((r) => r.reason), ["user_tidak_dikenal:reviewed_by"]); // reviewed_by NOT NULL di skema (0006)
+});
+
+test("R4a: createdAt/updatedAt app tidak valid → pakai $createdAt/$updatedAt + catatan; $-nya rusak baru ditolak", () => {
+  const t = tableByPg("notifications")!;
+  const ok = planTable(t, ctxOf({ notifications: [sys("n1", { userId: "aw_u1", title: "a", message: "b", type: "system", createdAt: "kemarin" }), sys("n2", { userId: "aw_u1", title: "a", message: "b", type: "system", createdAt: 1788000000 })] }));
+  assert.equal(ok.rejects.length, 0);
+  assert.equal(ok.notes.createdat_app_tidak_valid_pakai_system, 2);
+  assert.ok(ok.rows.every((r) => r.created_at === "2026-09-01T00:00:00.000Z"));
+  const bad = planTable(t, ctxOf({ notifications: [{ $id: "n3", $createdAt: "rusak", $updatedAt: "2026-09-01T00:00:00.000Z", userId: "aw_u1", title: "a", message: "b", type: "system", createdAt: "kemarin" }] }));
+  assert.deepEqual(bad.rejects.map((r) => r.reason), ["datetime_tidak_valid:created_at"]);
+});

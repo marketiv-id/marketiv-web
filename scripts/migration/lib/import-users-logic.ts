@@ -4,18 +4,14 @@
  *
  * Tidak ada fungsi di sini yang mencetak atau memuat email/hash ke pesan error.
  */
+import { ADMIN_ALLOWLIST } from "./admin-allowlist.ts";
 import type { Row } from "./types.ts";
 
 /**
- * Satu-satunya ID Auth Appwrite yang boleh mendapat `app_metadata.role = 'admin'`
- * (keputusan pemilik D10, audit 2026-10-25; Spike 1 catatan admin).
- * Label `admin` / `prefs.role` / `users.role` di Appwrite SENGAJA tidak dipakai (celah #1/#5).
- *
- * Catatan transform-load: admin ini juga wajib `public.users.role = 'admin'` dan
- * `status = 'active'` di tabel public.users. Itu dikerjakan transform-load, bukan di sini
- * (import-users hanya membuat akun Auth + legacy_user_map).
+ * Allowlist admin: satu sumber di lib/admin-allowlist.ts (dipakai juga transform-load, yang menetapkan
+ * `public.users.role = 'admin'` + `status = 'active'`; import-users hanya membuat akun Auth + legacy_user_map).
  */
-export const ADMIN_ALLOWLIST: readonly string[] = ["6a8cd8c4002ecd2aac61"];
+export { ADMIN_ALLOWLIST };
 
 /** Hash PHC Argon2 (hasil Spike 1 opsi A: diteruskan apa adanya ke GoTrue). */
 export const ARGON2_PHC_RE = /^\$argon2(id|i|d)\$/;

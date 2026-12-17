@@ -16,7 +16,7 @@ import {
   type ConvertCtx,
   type PgRow,
 } from "./transform-convert.ts";
-import { planLedger } from "./transform-ledger.ts";
+import { ledgerDedupeKey, planLedger, REASON_UNIQUE_TX } from "./transform-ledger.ts";
 import { makeReject } from "./transform-reject.ts";
 import { applyA1, mergeBriefs, paidCampaignIds, resolveUserRole } from "./transform-rules.ts";
 import type { RejectRecord, Row } from "./types.ts";
@@ -70,6 +70,7 @@ export function planTable(t: TableMap, ctx: PlanCtx): TablePlan {
 
   // transactions: keputusan ledger menyeluruh lebih dulu (butuh seluruh baris untuk menaut mature ↔ release).
   const ledger = t.pg === "transactions" ? planLedger(ctx.read("transactions")) : null;
+  const ledgerSeen = new Set<string>(); // L8: hanya baris yang LOLOS konversi yang berebut triple (terawal menang)
 
   const perSource: PgRow[][] = [];
   for (const source of t.sources) {
@@ -88,6 +89,13 @@ export function planTable(t: TableMap, ctx: PlanCtx): TablePlan {
         }
         const out = transformColumns(t, row, cctx);
         const id = rowId(row);
+        if (ledger) {
+          const key = ledgerDedupeKey(row);
+          if (key !== null) {
+            if (ledgerSeen.has(key)) throw new RowRejected(REASON_UNIQUE_TX);
+            ledgerSeen.add(key);
+          }
+        }
 
         if (t.pg === "users") {
           const legacyId = asStr(row.userId);

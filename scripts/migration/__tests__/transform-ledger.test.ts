@@ -6,6 +6,7 @@ import {
   computeLedgerTotals,
   ledgerDirection,
   planLedger,
+  ledgerDedupeKey,
   REASON_UNIQUE_TX,
   walletId,
   type LegacyWallet,
@@ -85,23 +86,78 @@ test("L6/L6b/L7: mature yatim dimuat; mature dengan release gagal / status aneh 
   assert.equal(decisionOf([tx("m3", { type: "mature", status: "failed", referenceType: "transaction", referenceId: "x" })], "m3")?.reason, "mature_status_tidak_dikenal");
 });
 
-test("L8: pasangan (reference_type, reference_id, type) ganda → yang terawal menang", () => {
-  const first = tx("a", { referenceId: "sub_dup", status: "matured" });
-  const second = tx("b", { referenceId: "sub_dup", status: "matured" });
-  const plan = planLedger([second, first]); // urutan input dibalik: tetap ditentukan $createdAt
-  assert.equal(plan.decisions.get("a")?.action, "keep");
-  assert.deepEqual(plan.decisions.get("b"), { action: "drop", reason: REASON_UNIQUE_TX });
+test("L8: kunci dedupe = (reference_type, reference_id, type) lowercase; NULL tidak dianggap ganda (dedupe dijalankan di plan, sesudah validasi)", () => {
+  assert.equal(ledgerDedupeKey(tx("a", { referenceId: "sub_dup" })), "campaign_submission\u0000sub_dup\u0000release");
+  assert.equal(ledgerDedupeKey(tx("n", { referenceType: null, referenceId: null })), null);
+  assert.equal(ledgerDedupeKey(tx("n", { referenceId: "" })), null);
+  // planLedger sendiri TIDAK lagi menolak triple ganda (itu dikerjakan lib/transform-plan.ts setelah konversi baris)
+  const plan = planLedger([tx("a", { referenceId: "sub_dup" }), tx("b", { referenceId: "sub_dup" })]);
+  assert.equal(plan.decisions.get("b")?.action, "keep");
+  assert.equal(REASON_UNIQUE_TX, "unique_violation:transactions_reference_type_reference_id_type_key");
 });
 
-test("L9: type lain dimuat apa adanya (semua status), referensi NULL tidak dianggap ganda", () => {
+test("L9a (S3): kredit non-reward failed/pending/processing BELUM menggerakkan uang → tidak dimuat (refund failed 500 tidak menambah saldo)", () => {
   const rows = [
-    tx("w1", { type: "withdrawal", referenceType: "withdrawal", referenceId: "wd1", status: "failed" }),
-    tx("e1", { type: "release", referenceType: "escrow", referenceId: "esc1", status: "completed" }),
-    tx("n1", { type: "payment", referenceType: null, referenceId: null, status: "completed" }),
-    tx("n2", { type: "payment", referenceType: null, referenceId: null, status: "completed" }),
+    tx("rf", { type: "refund", referenceType: "escrow", referenceId: "esc1", status: "failed", amount: 500 }),
+    tx("rp", { type: "release", referenceType: "escrow", referenceId: "esc2", status: "pending" }),
+    tx("rq", { type: "withdrawal_reversal", referenceType: "withdrawal", referenceId: "wd9", status: "processing" }),
+    tx("ok1", { type: "refund", referenceType: "escrow", referenceId: "esc3", status: "completed" }),
+    tx("ok2", { type: "release", referenceType: "escrow", referenceId: "esc4", status: "matured" }),
   ];
   const plan = planLedger(rows);
-  for (const id of ["w1", "e1", "n1", "n2"]) assert.equal(plan.decisions.get(id)?.action, "keep", id);
+  for (const id of ["rf", "rp", "rq"]) assert.deepEqual(plan.decisions.get(id), { action: "drop", reason: "kredit_belum_selesai" }, id);
+  for (const id of ["ok1", "ok2"]) assert.equal(plan.decisions.get(id)?.action, "keep", id);
+});
+
+test("L9b/c (S3): withdrawal failed DENGAN reversal selesai → keduanya dimuat (net 0); TANPA reversal → debit tidak dimuat", () => {
+  const paired = [
+    tx("w1", { type: "withdrawal", referenceType: "withdrawal", referenceId: "wd1", status: "failed", amount: 4000 }),
+    tx("r1", { type: "withdrawal_reversal", referenceType: "withdrawal", referenceId: "wd1", status: "completed", amount: 4000 }),
+  ];
+  const p1 = planLedger(paired);
+  assert.equal(p1.decisions.get("w1")?.action, "keep");
+  assert.equal(p1.decisions.get("r1")?.action, "keep");
+  const totals = computeLedgerTotals([{ userId: "u", type: "withdrawal", amount: 4000 }, { userId: "u", type: "withdrawal_reversal", amount: 4000 }]);
+  assert.equal(totals.get("u")?.balance, 0);
+
+  const lone = planLedger([tx("w2", { type: "withdrawal", referenceType: "withdrawal", referenceId: "wd2", status: "failed", amount: 4000 })]);
+  assert.deepEqual(lone.decisions.get("w2"), { action: "drop", reason: "withdrawal_gagal_tanpa_reversal" });
+  // reversal-nya sendiri belum selesai → pasangan tidak sah: debit DAN kredit sama-sama tidak dimuat (net 0 tetap)
+  const half = planLedger([
+    tx("w3", { type: "withdrawal", referenceType: "withdrawal", referenceId: "wd3", status: "failed" }),
+    tx("r3", { type: "withdrawal_reversal", referenceType: "withdrawal", referenceId: "wd3", status: "pending" }),
+  ]);
+  assert.equal(half.decisions.get("w3")?.reason, "withdrawal_gagal_tanpa_reversal");
+  assert.equal(half.decisions.get("r3")?.reason, "kredit_belum_selesai");
+  // withdrawal pending/processing/completed: debit sudah diambil saat permintaan → dimuat
+  for (const st of ["pending", "processing", "completed"]) {
+    assert.equal(planLedger([tx("w", { type: "withdrawal", referenceType: "withdrawal", referenceId: "wd", status: st })]).decisions.get("w")?.action, "keep", st);
+  }
+});
+
+test("L9d: type lain dimuat apa adanya; referensi NULL tidak bermasalah", () => {
+  const rows = [
+    tx("p1", { type: "payment", referenceType: "order", referenceId: "o1", status: "pending" }),
+    tx("e1", { type: "release", referenceType: "escrow", referenceId: "esc1", status: "completed" }),
+    tx("f1", { type: "fee", referenceType: "escrow", referenceId: "esc1", status: "failed" }),
+    tx("n1", { type: "payment", referenceType: null, referenceId: null, status: "completed" }),
+  ];
+  const plan = planLedger(rows);
+  for (const id of ["p1", "e1", "f1", "n1"]) assert.equal(plan.decisions.get(id)?.action, "keep", id);
+});
+
+test("L6c (R1): mature completed TANPA referensi valid padahal user punya release reward dimuat → ditolak (anti kredit ganda)", () => {
+  const rows = [
+    tx("r1", { status: "matured" }),
+    tx("m1", { type: "mature", referenceType: null, referenceId: null, status: "completed" }),
+    tx("m2", { type: "mature", referenceType: "order", referenceId: "x", status: "completed" }), // tipe referensi tak sah
+  ];
+  const plan = planLedger(rows);
+  assert.deepEqual(plan.decisions.get("m1"), { action: "drop", reason: "mature_ambigu_tanpa_referensi" });
+  assert.equal(plan.decisions.get("m2")?.reason, "mature_ambigu_tanpa_referensi");
+  // user lain TANPA release reward: mature yatim tetap dimuat (satu-satunya bukti kredit)
+  const other = planLedger([tx("m3", { type: "mature", referenceType: null, referenceId: null, status: "completed", userId: "aw_lain" }), tx("r9", { status: "matured" })]);
+  assert.deepEqual(other.decisions.get("m3"), { action: "keep", note: "mature_tanpa_release_dimuat" });
 });
 
 test("computeLedgerTotals: Σ berarah, semua status, sama dengan view finance_reconciliation", () => {
@@ -167,4 +223,19 @@ test("wallet: wallet legacy user tak dikenal dilewati (ditolak oleh pemanggil), 
   const plan = buildWallets({ userIds: ["u2", "u1", "u1"], legacyWallets: [W("wx", null, 10)], ledger: new Map(), pendingRewardByUser: new Map() });
   assert.deepEqual(plan.rows.map((r) => r.user_id), ["u1", "u2"]);
   assert.deepEqual(plan.flags, []);
+});
+
+test("wallet_ganda (R3): saldo wallet kedua ikut dibandingkan (detail memuat NAMA field saja)", () => {
+  const plan = buildWallets({
+    userIds: ["u1"],
+    legacyWallets: [W("w1", "u1", 0), W("w2", "u1", 500, 0, "2026-10-01T00:00:00Z"), W("w3", "u1", 0, 70, "2026-10-02T00:00:00Z"), W("w4", "u1", 9, 9, "2026-10-03T00:00:00Z")],
+    ledger: new Map(),
+    pendingRewardByUser: new Map(),
+  });
+  assert.deepEqual(plan.flags, [
+    { sourceId: "w2", reason: "wallet_ganda", detail: { field: "user_id+balance" } },
+    { sourceId: "w3", reason: "wallet_ganda", detail: { field: "user_id+pending" } },
+    { sourceId: "w4", reason: "wallet_ganda", detail: { field: "user_id+balance+pending" } },
+  ]);
+  assert.ok(!JSON.stringify(plan.flags).includes("500"));
 });
