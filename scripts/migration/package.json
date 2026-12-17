@@ -8,8 +8,13 @@
   },
   "scripts": {
     "export": "node export-appwrite.ts",
-    "load": "node load-staging.ts",
-    "typecheck": "tsc -p tsconfig.json"
+    "export-storage": "node export-storage.ts",
+    "import-users": "node import-users.ts",
+    "transform-load": "node transform-load.ts",
+    "copy-storage": "node copy-storage.ts",
+    "reconcile": "node reconcile.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"**/__tests__/*.test.ts\""
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.0",
