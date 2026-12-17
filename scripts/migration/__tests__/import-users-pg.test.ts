@@ -30,7 +30,8 @@ let pool: pg.Pool;
 
 async function cleanup(runIds: string[] = []): Promise<void> {
   await pool.query("delete from public.legacy_user_map where legacy_user_id = any($1::text[])", [IDS]);
-  await pool.query("delete from auth.users where raw_app_meta_data ->> 'legacy_user_id' = any($1::text[]) or email like '%@contoh-pii.test'", [IDS]);
+  // DB uji lokal dipakai bersama berkas uji pg lain (data tersisa merujuk auth.users): kosongkan dengan cascade.
+  await pool.query("truncate auth.users restart identity cascade");
   await pool.query("delete from public.migration_rejects where run_id = any($1::text[]) or source_table = 'auth_users'", [runIds]);
 }
 

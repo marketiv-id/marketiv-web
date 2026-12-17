@@ -175,7 +175,7 @@ test("writeFixture: layout run-dir (export/ + storage/ + expected.json), manifes
     // storage: kontrak baris _files.jsonl + blob
     const keys = ["fileId", "bucket", "name", "mimeType", "sizeBytes", "sha256", "createdAt", "permissions", "ownerLegacyUserId", "ownerSource", "sharedWithLegacyUserIds"];
     let seen = 0;
-    for (const bucket of fs.readdirSync(path.join(root, "storage"))) {
+    for (const bucket of fs.readdirSync(path.join(root, "storage")).filter((b) => fs.statSync(path.join(root, "storage", b)).isDirectory())) {
       const rows = fs.readFileSync(path.join(root, "storage", bucket, "_files.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Row);
       for (const r of rows) {
         assert.deepEqual(Object.keys(r), keys);

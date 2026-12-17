@@ -99,14 +99,11 @@ await runMain(async () => {
   for (const h of (optionalEnv("RECONCILE_URL_HOSTS") ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) hosts.add(h);
   if (common.target === "local") for (const h of ["127.0.0.1", "localhost", "::1", "[::1]"]) hosts.add(h);
 
+  // `user_files.storage_file_id` = path objek (semantik app: src/server/files/signed-url.ts).
   const signUrl = signedCheck
-    ? async (bucket: string, userId: string, storageFileId: string): Promise<string | null> => {
-        const { data: list, error } = await admin!.storage.from(bucket).list(userId, { search: storageFileId, limit: 20 });
-        if (error) throw new GuardError("list Storage gagal saat cek signed URL");
-        const name = (list ?? []).map((o) => o.name).find((n) => n.startsWith(`${storageFileId}.`));
-        if (!name) return null;
-        const { data, error: e2 } = await admin!.storage.from(bucket).createSignedUrl(`${userId}/${name}`, 120);
-        return e2 || !data ? null : data.signedUrl;
+    ? async (bucket: string, _userId: string, storagePath: string): Promise<string | null> => {
+        const { data, error } = await admin!.storage.from(bucket).createSignedUrl(storagePath, 120);
+        return error || !data ? null : data.signedUrl;
       }
     : undefined;
 

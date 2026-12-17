@@ -125,7 +125,7 @@ insert into public.transactions (id, user_id, amount, type, reference_id, refere
   ('t4', '${U_A}', 102000, 'payment', 'pay1', 'payment', 'completed');
 update public.wallets set balance = 68000 where user_id = '${U_B}';
 insert into public.user_files (id, user_id, storage_file_id, bucket_id, file_name, mime_type, size_bytes)
-  values ('uf1', '${U_A}', 'f1', 'deliverables', 'f.png', 'image/png', 10);
+  values ('uf1', '${U_A}', '${U_A}/f1.png', 'deliverables', 'f.png', 'image/png', 10);
 insert into public.deliverables (id, order_id, source, file_url, file_id, status)
   values ('d1', 'or1', 'storage', '${q(origin)}/api/files/uf1/url?redirect=1', 'f1', 'submitted');
 insert into storage.objects (bucket_id, name) values

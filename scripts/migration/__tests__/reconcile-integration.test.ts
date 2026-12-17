@@ -257,7 +257,7 @@ test("URL privat: default hanya cek baris user_files; baris hilang = FAIL; signe
   });
   try {
     assert.equal(ok.by("g-urls").status, "PASS");
-    assert.deepEqual(calls, [`deliverables|${U_A}|f1`]);
+    assert.deepEqual(calls, [`deliverables|${U_A}|${U_A}/f1.png`]);
     assert.match(text(ok.by("g-urls")), /privat: 1\/1 lolos HEAD lewat signed URL/);
   } finally {
     ok.cleanup();
