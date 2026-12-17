@@ -82,3 +82,25 @@ jobs:
           NEXT_PUBLIC_APPWRITE_ENDPOINT: 'https://api-admin.example.test/v1'
           NEXT_PUBLIC_APPWRITE_PROJECT_ID: 'ci-project'
           NEXT_PUBLIC_APPWRITE_DATABASE_ID: 'ci-database'
+
+  migration-tools:
+    name: Migration tools (scripts/migration)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts/migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Fixture sintetis memakai crypto.argon2Sync (Node >= 24.7); app user/admin tetap Node 22.
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: scripts/migration/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        # Uji integrasi yang butuh Postgres lokal (local-pg) skip otomatis tanpa SUPABASE_STAGING_DB_URL.
+        run: npm test

@@ -109,6 +109,24 @@ Disimpan di **UI Netlify** (yang rahasia ditandai secret). Kode: `src/server/ai/
 | `NODE_VERSION`, `NEXT_TELEMETRY_DISABLED`, `NETLIFY_FORCE_BUILD` | – | – | sama dengan app user | Build |
 | `NEXT_PUBLIC_APPWRITE_ENDPOINT`, `_PROJECT_ID`, `_DATABASE_ID` | – | Usang | `admin/netlify.toml` | `admin/src/lib/admin/appwrite.ts` (tidak dipanggil lagi; hapus Fase 11) |
 
+## Tooling migrasi data (Fase 9, bukan env aplikasi)
+
+Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. Nilai TIDAK boleh masuk repo/log. Pemuat env: berkas `0600` di `$MIGRATION_DATA_ROOT/.secrets/` (di luar repo).
+
+| Env | Rahasia | Dipakai untuk |
+|---|---|---|
+| `MIGRATION_DATA_ROOT` | – | Akar dump/export/run-dir (di luar repo, izin 0700) |
+| `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID` | – | Sumber export (prod `6a8c45ef0023ae195594`; guard menolak ID lain) |
+| `APPWRITE_API_KEY` | **Ya** | Key BACA-SAJA (scope `*.read`) untuk export; hapus di Console setelah migrasi |
+| `SUPABASE_URL` | – | Tujuan (`--target staging|local`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Ya** | Admin Auth, Storage, REST (staging: kunci "secret" project staging) |
+| `SUPABASE_STAGING_REF` | – | Ref staging TERPIN untuk guard (`zwrzwkesaetzbnajjxqc`); `--confirm-ref` harus sama |
+| `SUPABASE_STAGING_DB_URL` | **Ya** | Opsional: koneksi Postgres langsung (pooler session 5432) untuk jalur cepat/transaksional |
+| `APP_ORIGIN` | – | Rewrite/cek URL file privat (`<APP_ORIGIN>/api/files/<id>/url?redirect=1`) |
+| `RECONCILE_URL_HOSTS`, `RECONCILE_SIGNED_CHECK` | – | Opsi cek URL di `reconcile.ts` |
+| `SUPABASE_PROD_*` | – | TIDAK dipakai Fase 9 (guard menolak; prod baru dibuka di Fase 10) |
+| GitHub secret `SUPABASE_DB_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`; variabel `BACKUP_AGE_RECIPIENT` | DB URL/service key **Ya** | Workflow `backup-supabase.yml` (lihat `runbook/backup-restore.md`) |
+
 ## Di luar env (konfigurasi yang juga perlu dicatat)
 
 | Di mana | Apa | Catatan |
