@@ -90,8 +90,25 @@ describe("handleMidtransNotification", () => {
     await expect(handleMidtransNotification(ctx, notif({ transaction_status: tx, status_code: "201" }))).resolves.toMatchObject({ action });
   });
 
-  it("settlement untuk payment yang sudah expired → late_settlement + alert, bukan diabaikan", async () => {
-    const { ctx, calls } = setup("expired");
+  it("settlement untuk payment cancelled/expired → dihidupkan jadi paid (late_settlement_applied), tanpa alert", async () => {
+    for (const status of ["expired", "cancelled"]) {
+      const { ctx, calls } = setup(status);
+      await expect(handleMidtransNotification(ctx, notif())).resolves.toMatchObject({ status: "ok", action: "late_settlement_applied", paymentStatus: "paid" });
+      expect(calls.map((c) => c.name)).toEqual(["apply_payment_paid"]);
+    }
+  });
+
+  it("settlement terlambat tetapi order tak lagi bisa dibayar → late_settlement + alert, bukan diabaikan", async () => {
+    const { db, ctx, calls } = setup("expired");
+    db.setRpc("apply_payment_paid", () => {
+      throw Object.assign(new Error("Order batal."), { code: "P0001", hint: "order_not_payable" });
+    });
+    await expect(handleMidtransNotification(ctx, notif())).resolves.toMatchObject({ status: "ok", action: "late_settlement" });
+    expect(calls).toEqual([expect.objectContaining({ name: "record_payment_event", args: expect.objectContaining({ p_kind: "late_settlement" }) })]);
+  });
+
+  it("settlement untuk payment failed → late_settlement + alert tanpa mencoba apply", async () => {
+    const { ctx, calls } = setup("failed");
     await expect(handleMidtransNotification(ctx, notif())).resolves.toMatchObject({ status: "ok", action: "late_settlement" });
     expect(calls).toEqual([expect.objectContaining({ name: "record_payment_event", args: expect.objectContaining({ p_kind: "late_settlement" }) })]);
   });

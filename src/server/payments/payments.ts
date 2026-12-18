@@ -202,7 +202,8 @@ type LookupDb = Pick<AdminSupabaseClient, "rpc" | "from">;
  *
  * Campaign: DB dibatalkan dulu (perilaku lama), lalu cancel ke Midtrans
  *   best-effort — gagal → `payment_events` `cancel_failed` + alert admin.
- *   Settlement yang tetap masuk nanti dicatat webhook sebagai `late_settlement`.
+ *   Snap lama yang tetap dibayar: webhook menghidupkan payment kembali jadi paid
+ *   (0036) bila campaign masih ada; selain itu dicatat `late_settlement` + alert.
  * Order: Midtrans dulu; DB hanya dibatalkan bila gateway MENGONFIRMASI
  *   (Snap lama bisa dibayar sementara kunci order sudah dilepas).
  */
@@ -249,7 +250,7 @@ export async function cancelPayment(
  * Batalkan transaksi di Midtrans SETELAH payment sudah dibatalkan di DB
  * (best-effort). 404 = transaksi belum pernah dibuat di gateway (Snap belum
  * dipakai): wajar. Kegagalan lain → `payment_events` `cancel_failed` + alert
- * admin; bila pembayaran tetap masuk, webhook mencatatnya `late_settlement`.
+ * admin; bila pembayaran tetap masuk, webhook menerapkannya (0036) atau mencatat `late_settlement`.
  */
 export async function cancelGatewayBestEffort(
   db: PaymentDb,

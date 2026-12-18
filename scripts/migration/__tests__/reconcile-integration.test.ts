@@ -527,7 +527,8 @@ test("R1-S1 l-content: mutasi konten uang (escrow, order, withdrawal, transaksi,
     },
     {
       name: "transactions.amount (type fee: saldo tak berubah, b-wallet tidak melihat)",
-      sql: `update public.transactions set amount = amount + 1 where id = 't2'`,
+      // trigger 0037 menolak ubah kolom inti ledger: simulasi korupsi data mematikannya sementara (sebagai owner)
+      sql: `alter table public.transactions disable trigger transactions_guard_core; update public.transactions set amount = amount + 1 where id = 't2'; alter table public.transactions enable trigger transactions_guard_core`,
       match: /SELISIH transactions t2: amount sumber=2000 target=2001/,
     },
     { name: "payments.amount", sql: `update public.payments set amount = 1 where id = 'pay1'`, match: /SELISIH payments pay1: amount sumber=100000 target=1/ },

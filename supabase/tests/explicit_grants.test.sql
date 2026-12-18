@@ -7,9 +7,10 @@ select plan(8);
 select is(
   (select count(*)::int from pg_class c
     where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+      and c.relname not in ('transactions', 'payment_events', 'admin_actions')
       and not has_table_privilege('service_role', c.oid, 'select,insert,update,delete')),
   0,
-  'service_role punya SELECT/INSERT/UPDATE/DELETE di semua tabel public'
+  'service_role punya SELECT/INSERT/UPDATE/DELETE di semua tabel public (kecuali ledger/log append-only, 0037)'
 );
 select ok(has_function_privilege('service_role', 'public.set_updated_at()', 'execute'), 'service_role EXECUTE set_updated_at()');
 select ok(has_sequence_privilege('service_role', 'public.migration_rejects_id_seq', 'usage'), 'service_role USAGE sequence migration_rejects_id_seq');
