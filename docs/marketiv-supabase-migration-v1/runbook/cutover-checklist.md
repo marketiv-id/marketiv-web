@@ -11,7 +11,7 @@ Aturan dasar: satu NO-GO = rollback A ([10-cutover.md §9.1](../10-cutover.md#91
 - [ ] #1 Putuskan plan Supabase prod (Free/Pro) dan pastikan izin komersial plan Free. PEMILIK
 - [ ] #2 Buat project Supabase prod `ap-southeast-1`, simpan ref + kunci di password manager. PEMILIK
 - [ ] #3 Terapkan semua migration ke prod (`supabase db push`). ENGINEER
-- [ ] #4 Verifikasi skema prod: 4 job cron, 8 bucket, Realtime, advisor bersih (Lampiran A.1-A.4). ENGINEER
+- [ ] #4 Verifikasi skema prod: 5 job cron, 8 bucket, Realtime, advisor bersih (Lampiran A.1-A.4). ENGINEER
 - [ ] #5 Auth prod: confirm email OFF, password min 8, OTP 6/900, Site URL + Redirect URL, rate limit. PEMILIK
 - [ ] #6 SMTP prod + SPF/DKIM/DMARC di DNS + 4 template email; kirim OTP uji. PEMILIK
 - [ ] #7 Google OAuth prod (consent screen In production, redirect URI Supabase prod); hapus user uji. PEMILIK
@@ -43,7 +43,7 @@ Aturan dasar: satu NO-GO = rollback A ([10-cutover.md §9.1](../10-cutover.md#91
 - [ ] #27 Verifikasi freeze: dry-run dua kali sama; aksi tulis dari app lama gagal. ENGINEER
 - [ ] #28 Publish D1 + admin; Netlify visitor access = non-production only; DNS apex + `www` ke Netlify. PEMILIK
 - [ ] #29 Propagasi DNS, sertifikat valid, `/` = 503, `/api/health` ok; Force HTTPS. ENGINEER + PEMILIK
-- [ ] #30 Nonaktifkan 4 job cron prod (A.5). ENGINEER
+- [ ] #30 Nonaktifkan 5 job cron prod (A.5). ENGINEER
 - [ ] #31 `export-appwrite` (prod): manifest = total Appwrite. ENGINEER
 - [ ] #32 `export-storage` (prod): manifest file = audit. ENGINEER
 - [ ] #33 `import-users` (`--dry-run`, lalu `--require-empty`): 15 user, hash 11/2/2 (A.6). ENGINEER
@@ -53,7 +53,7 @@ Aturan dasar: satu NO-GO = rollback A ([10-cutover.md §9.1](../10-cutover.md#91
 - [ ] #37 **`reconcile --fail-on-warn --cutover`**: exit 0 = GO data; exit 1 = NO-GO, rollback A. ENGINEER
 - [ ] #38 Verifikasi pasca-load: jumlah user, admin hanya `6a8cd8c4002ecd2aac61`, `email_verified_at`, `finance_reconciliation` kosong (A.6-A.9). ENGINEER
 - [ ] #39 Backup manual pasca-load (titik pulih). ENGINEER
-- [ ] #40 Aktifkan 4 job cron prod (A.5). ENGINEER
+- [ ] #40 Aktifkan 5 job cron prod (A.5). ENGINEER
 - [ ] #41 Midtrans Notification URL ke `/api/webhooks/midtrans` domain baru. PEMILIK
 - [ ] #42 **Smoke S1-S19** (10-cutover.md §7): login UMKM/kreator/admin, hash varian 1 dan 2, Google, reset OTP, saldo/escrow, upload, buka file, chat realtime, cron manual, email. PEMILIK + ENGINEER
 - [ ] #43 **GO/NO-GO akhir** (kriteria §8); lewat `T0 + J_gladi` = NO-GO. PEMILIK

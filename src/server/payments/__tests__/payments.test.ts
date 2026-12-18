@@ -53,6 +53,27 @@ describe("createPayment", () => {
       .toEqual({ order_id: "ord-p1", gross_amount: 150000 });
   });
 
+  it("M-006: payment tanpa token → 409 payment_preparing; setelah job expiry retry membuat payment & Snap baru", async () => {
+    const stuck = row({ reused: true });
+    let current: Record<string, unknown> = stuck;
+    const db = createFakeSupabase();
+    db.setRpc("create_payment", () => current);
+    db.setRpc("attach_payment_gateway", () => true);
+    const fetchImpl = snapOk();
+    const ctx = { db: db as never, userId: ME, midtrans, feeRate: 0.02, fetchImpl: fetchImpl as unknown as typeof fetch };
+    const body = { purpose: "order", orderId: "o1", amount: 150000 };
+
+    await expect(createPayment(ctx, body)).rejects.toMatchObject({ status: 409, extra: { reason: "payment_preparing" } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // Job expiry mengubah payment lama ke expired + melepas order_payment_key → RPC membuat payment baru.
+    current = row({ paymentId: "p2", gatewayReference: "ord-p2", reused: false });
+    const res = await createPayment(ctx, body);
+    expect(res).toMatchObject({ paymentId: "p2", snapToken: "tok", status: "pending" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(db.rpc).toHaveBeenCalledWith("attach_payment_gateway", { p_payment_id: "p2", p_snap_token: "tok", p_redirect_url: "https://snap/r" });
+  });
+
   it("payment pending dipakai ulang tanpa Snap baru", async () => {
     const db = setup(row({ reused: true, snapToken: "old", redirectUrl: "https://old" }));
     const fetchImpl = snapOk();

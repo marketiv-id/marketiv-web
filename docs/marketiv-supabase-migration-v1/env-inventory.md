@@ -135,7 +135,7 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 | Supabase → Authentication → Emails / SMTP | SMTP (staging: Mailtrap sandbox), 4 template email (`supabase/templates/*`), OTP 6 digit / 900 dtk | Password SMTP rahasia — simpan di password manager |
 | Supabase → Authentication → Providers → Google | Client ID/Secret Google OAuth | Belum dikonfigurasi (wajib untuk Supabase produksi) |
 | Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow & job `fee-rate-flip` |
-| Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
+| Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `expire-unattached-payments`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
 | Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging: `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`. Produksi: domain final |
 | Netlify → Site configuration → Access & security → Visitor access | Proteksi SSO tim untuk deploy non-produksi | Saat ini aktif → webhook Midtrans ke branch deploy tertolak 401 |
 
