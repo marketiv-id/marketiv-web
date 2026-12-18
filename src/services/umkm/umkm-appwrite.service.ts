@@ -1261,7 +1261,7 @@ export type PaymentIntent = {
 /**
  * Buat payment untuk top-up escrow campaign lewat `POST /api/payments`
  * (RPC `create_payment` + Snap). `amount` = budget DASAR; server yang
- * menurunkan fee (FEE_RATE, default 2%) dan total_amount.
+ * menurunkan fee (`finance_settings.fee_rate` di DB, default 2%) dan total_amount.
  */
 export async function createCampaignPaymentInAppwrite(input: {
   campaignId: string;

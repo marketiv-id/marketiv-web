@@ -1,7 +1,7 @@
 -- pgTAP: pembayaran Midtrans (0027_payments). Semua di-rollback.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(32);
+select plan(36);
 
 insert into auth.users (id, email, aud, role, raw_app_meta_data, raw_user_meta_data) values
   ('b1111111-1111-4111-8111-111111111111', 'pay-umkm@example.test', 'authenticated', 'authenticated', '{}', '{}'),
@@ -17,6 +17,8 @@ insert into public.users (id, role, email, status) values
   ('b5555555-5555-4555-8555-555555555555', 'umkm', 'pay-suspended@example.test', 'suspended');
 insert into public.campaigns (id, umkm_id, title, category, type, platforms, budget, reward_per_1000_views, claim_limit, status) values
   ('pc-draft', 'b1111111-1111-4111-8111-111111111111', 'Promo', 'kuliner', 'ugc', array['tiktok'], 100000, 5000, 5, 'draft'),
+  ('pc-draft2', 'b1111111-1111-4111-8111-111111111111', 'Promo 2', 'kuliner', 'ugc', array['tiktok'], 100000, 5000, 5, 'draft'),
+  ('pc-draft3', 'b1111111-1111-4111-8111-111111111111', 'Promo 3', 'kuliner', 'ugc', array['tiktok'], 200000, 5000, 5, 'draft'),
   ('pc-active', 'b1111111-1111-4111-8111-111111111111', 'Aktif', 'kuliner', 'ugc', array['tiktok'], 100000, 5000, 5, 'active');
 insert into public.orders (id, umkm_id, creator_id, amount, status) values
   ('po-1', 'b1111111-1111-4111-8111-111111111111', 'b3333333-3333-4333-8333-333333333333', 150000, 'pending_payment'),
@@ -62,11 +64,22 @@ select is((select (j->>'reused')::boolean from r2), true, 'reused = true');
 select is((select count(*)::int from public.payments where order_id = 'po-1'), 1, 'hanya satu payment untuk order');
 
 -- ── create_payment: campaign + fee ─────────────────────────────────────────
-create temp table c1 as select public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 100000, null, 'pc-draft', 0.02) as j;
+create temp table c1 as select public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 100000, null, 'pc-draft') as j;
 select is((select (j->>'feeAmount')::bigint from c1), 2000::bigint, 'fee campaign = floor(amount × rate)');
 select is((select (j->>'totalAmount')::bigint from c1), 102000::bigint, 'total = amount + fee');
-select is((select public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 100000, null, 'pc-draft', 0.02)->>'paymentId'),
+select is((select public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 100000, null, 'pc-draft')->>'paymentId'),
   (select j->>'paymentId' from c1), 'payment campaign pending dipakai ulang');
+
+-- ── M-005: fee rate satu sumber (private.finance_settings) ───────────────────
+select is(public.get_fee_rate(), 0.02, 'get_fee_rate default 0.02');
+-- p_fee_rate usang: nilai dari caller diabaikan, fee tetap dari finance_settings.
+select is((select (public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 100000, null, 'pc-draft2', 0.9)->>'feeAmount')::bigint),
+  2000::bigint, 'p_fee_rate dari caller diabaikan (fee = finance_settings 2%)');
+-- Ubah finance_settings → create_payment mengikuti (satu sumber dengan get_fee_rate / escrow).
+update private.finance_settings set value = '0.05'::jsonb where key = 'fee_rate';
+select is(public.get_fee_rate(), 0.05, 'get_fee_rate mengikuti finance_settings');
+select is((select (public.create_payment('b1111111-1111-4111-8111-111111111111', 'campaign', 200000, null, 'pc-draft3')->>'feeAmount')::bigint),
+  10000::bigint, 'create_payment memakai fee finance_settings yang baru (5%)');
 
 -- ── attach / cancel ────────────────────────────────────────────────────────
 select ok(public.attach_payment_gateway((select j->>'paymentId' from c1), 'snap-tok', 'https://app.sandbox.midtrans.com/x'),
