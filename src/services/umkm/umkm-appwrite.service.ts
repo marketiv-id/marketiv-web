@@ -1370,31 +1370,6 @@ export type ReviewSubmissionInput = {
   views: number;
 };
 
-/**
- * Setujui / tolak submission kreator. `views` dikirim bersama `status` (satu
- * transaksi di RPC); approve wajib menyertakan views.
- */
-// Fase 7: Route Handler `/api/submissions/[id]/review` + RPC `review_submission`
-// (status submission + klaim + kuota + notifikasi dalam satu transaksi; hanya
-// Admin Marketiv, sama dengan Function lama). Reward kreator: Fase 8.
-export async function reviewSubmissionInAppwrite(
-  input: ReviewSubmissionInput
-): Promise<ServiceResult<null>> {
-  const auth = await requireUserId<null>(null);
-  if (!auth.ok) return auth.result;
-  try {
-    await callApi("reviewSubmission", {
-      submissionId: input.submissionId,
-      status: input.status,
-      ...(input.status === "approved" ? { views: input.views } : {}),
-      ...(input.notes ? { notes: input.notes } : {}),
-    });
-    return ok(null);
-  } catch (err) {
-    return failFromWriteError<null>(err, null, undefined, "reviewSubmission");
-  }
-}
-
 // ── hapus & batalkan (Sprint 3.5) ────────────────────────────────────────────
 //
 // Dua kelas yang SENGAJA dibedakan — jangan disatukan:

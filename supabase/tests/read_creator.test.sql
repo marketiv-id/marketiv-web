@@ -50,12 +50,12 @@ insert into public.umkm_profiles (user_id, business_name, logo_url) values
 insert into public.wallets (user_id, balance, pending_balance) values
   ('cccccccc-0000-0000-0000-000000000001', 150000, 20000);
 
-insert into public.campaigns (id, umkm_id, title, category, type, status, claim_limit, total_claims) values
-  ('camp-open', 'dddddddd-0000-0000-0000-000000000001', 'Open', 'kuliner', 'ugc', 'active', 0, 5),
-  ('camp-full', 'dddddddd-0000-0000-0000-000000000001', 'Full', 'kuliner', 'ugc', 'active', 2, 2),
-  ('camp-slot', 'dddddddd-0000-0000-0000-000000000001', 'Slot', 'kuliner', 'ugc', 'active', 3, 1),
-  ('camp-claimed', 'dddddddd-0000-0000-0000-000000000001', 'Claimed', 'kuliner', 'ugc', 'active', 0, 1),
-  ('camp-draft', 'dddddddd-0000-0000-0000-000000000001', 'Draft', 'kuliner', 'ugc', 'draft', 0, 0);
+insert into public.campaigns (id, umkm_id, title, category, type, status, claim_limit, total_claims, remaining_budget) values
+  ('camp-open', 'dddddddd-0000-0000-0000-000000000001', 'Open', 'kuliner', 'ugc', 'active', 0, 5, 10000),
+  ('camp-full', 'dddddddd-0000-0000-0000-000000000001', 'Full', 'kuliner', 'ugc', 'active', 2, 2, 10000),
+  ('camp-slot', 'dddddddd-0000-0000-0000-000000000001', 'Slot', 'kuliner', 'ugc', 'active', 3, 1, 10000),
+  ('camp-claimed', 'dddddddd-0000-0000-0000-000000000001', 'Claimed', 'kuliner', 'ugc', 'active', 0, 1, 10000),
+  ('camp-draft', 'dddddddd-0000-0000-0000-000000000001', 'Draft', 'kuliner', 'ugc', 'draft', 0, 0, 0);
 insert into public.campaign_claims (id, campaign_id, creator_id, status) values
   ('cl-1', 'camp-claimed', 'cccccccc-0000-0000-0000-000000000001', 'claimed'),
   ('cl-2', 'camp-draft', 'cccccccc-0000-0000-0000-000000000001', 'approved'),
@@ -111,7 +111,7 @@ insert into public.transactions (user_id, amount, type, reference_id, reference_
 select is(
   public.creator_dashboard_summary('cccccccc-0000-0000-0000-000000000001'),
   jsonb_build_object(
-    'availableJobsCount', 1,          -- camp-slot saja (claim_limit 0 = tidak menerima klaim, 0030)
+    'availableJobsCount', 1,          -- camp-slot saja (claim_limit 0 = tidak menerima klaim, 0030; dana > 0 dan klaim non-expired, 0038)
     'activeJobsCount', 1,             -- cl-1 claimed
     'pendingSubmissionsCount', 1,
     'balance', 150000,

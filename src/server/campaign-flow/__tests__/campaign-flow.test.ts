@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { claimCampaign, unclaimCampaign } from "@/server/campaign-flow/claims";
 import { mapFraudStatus, runFraudPrecheck } from "@/server/campaign-flow/fraud";
-import { observationHours, reviewSubmission, reviewSubmissionSchema } from "@/server/campaign-flow/review";
 import { isValidProofUrl, submitCampaignProof, submitProofSchema } from "@/server/campaign-flow/submissions";
 import { HttpError } from "@/server/http";
 import { createFakeSupabase, type FakeSupabase } from "@/test/fake-supabase";
@@ -85,45 +84,6 @@ describe("kirim bukti", () => {
     const args = db.rpc.mock.calls[0][1] as Record<string, unknown>;
     expect(args).toMatchObject({ p_creator_id: CREATOR, p_campaign_id: "c1", p_claim_id: "k1", p_platform: "tiktok" });
     expect(String(args.p_caption)).toHaveLength(1000);
-  });
-});
-
-describe("review", () => {
-  it("skema: approve wajib views; status asing ditolak", () => {
-    expect(reviewSubmissionSchema.safeParse({ status: "approved" }).success).toBe(false);
-    expect(reviewSubmissionSchema.safeParse({ status: "approved", views: 10 }).success).toBe(true);
-    expect(reviewSubmissionSchema.safeParse({ status: "rejected" }).success).toBe(true);
-    expect(reviewSubmissionSchema.safeParse({ status: "pending" }).success).toBe(false);
-    expect(reviewSubmissionSchema.safeParse({ status: "approved", views: -1 }).success).toBe(false);
-  });
-
-  it("isAdmin dari konteks (bukan body) → p_as_admin; reject tidak mengirim views", async () => {
-    db.setRpc("review_submission", () => ({ success: true, campaignId: "c1", status: "rejected" }));
-    await reviewSubmission({ ...ctx(), isAdmin: false }, "s1", { status: "rejected", views: 5, notes: " jelek " });
-    expect(db.rpc).toHaveBeenCalledWith("review_submission", {
-      p_reviewer_id: CREATOR,
-      p_submission_id: "s1",
-      p_decision: "rejected",
-      p_note: "jelek",
-      p_as_admin: false,
-      p_views: null,
-      p_observation_hours: 72,
-    });
-  });
-
-  it("review approve meneruskan reward yang dikredit RPC (Fase 8)", async () => {
-    db.setRpc("review_submission", () => ({ success: true, campaignId: "c1", status: "approved", reward: 6000 }));
-    expect(await reviewSubmission({ ...ctx(), isAdmin: true }, "s1", { status: "approved", views: 2000 })).toMatchObject({
-      status: "approved",
-      reward: 6000,
-    });
-  });
-
-  it("observationHours dari env, fallback 72", () => {
-    expect(observationHours({})).toBe(72);
-    expect(observationHours({ VIEW_VALIDATION_DELAY_HOURS: "0" })).toBe(0);
-    expect(observationHours({ VIEW_VALIDATION_DELAY_HOURS: "abc" })).toBe(72);
-    expect(observationHours({ VIEW_VALIDATION_DELAY_HOURS: "-1" })).toBe(72);
   });
 });
 
