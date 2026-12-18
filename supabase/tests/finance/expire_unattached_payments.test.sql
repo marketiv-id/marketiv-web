@@ -84,19 +84,18 @@ select is((select status from public.orders where id = 'eo1'), 'pending_payment'
 select is((select status from public.campaigns where id = 'ec1'), 'draft', 'campaign tetap draft');
 select is((select count(*)::int from public.finance_reconciliation where diff <> 0), 0, 'rekonsiliasi diff 0');
 
--- ── Webhook terlambat setelah expiry: ditolak aman (webhook mencatat late_settlement + alert) ──
-select throws_ok($$select public.apply_payment_paid('ep-order', 'ref-ep-order', 100000)$$, 'P0001', null,
-  'settlement terlambat pada payment expired ditolak not_pending');
-select is((select status from public.payments where id = 'ep-order'), 'expired', 'payment tetap expired');
-select is((select count(*) from public.transactions) - (select tx from before_money), 1::bigint,
-  'settlement terlambat tidak memindah uang');
-select is((public.record_payment_event('ref-ep-order', 'late_settlement', 'settlement', '200', 100000)) ->> 'recorded',
-  'true', 'late_settlement tercatat (jalur alert webhook tetap bekerja)');
-
 -- ── Order bisa dibayar ulang setelah expiry ────────────────────────────────
 create temp table retry as select public.create_payment('00000000-0000-0000-0000-0000000000e1', 'order', 100000, 'eo1') as j;
 select is((select (j ->> 'reused')::boolean from retry), false, 'retry setelah expiry membuat payment baru, bukan payment_preparing');
 select is((select count(*)::int from public.payments where order_id = 'eo1'), 2, 'order eo1 punya payment lama (expired) dan baru (pending)');
+
+-- ── Settlement terlambat setelah expiry (0036): Snap lama dibayar → payment dihidupkan jadi paid ──
+select is(public.apply_payment_paid('ep-order', 'ref-ep-order', 100000) ->> 'status', 'paid',
+  'settlement terlambat pada payment expired (order masih pending_payment) diterapkan');
+select is((select status from public.payments where id = 'ep-order'), 'paid', 'payment lama menjadi paid');
+select is((select count(*) from public.transactions) - (select tx from before_money), 2::bigint,
+  'settlement terlambat mencatat ledger payment sekali lagi (tidak ada dana tertahan)');
+select is((select status from public.orders where id = 'eo1'), 'in_progress', 'order eo1 in_progress setelah settlement terlambat');
 
 select * from finish();
 rollback;

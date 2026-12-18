@@ -136,3 +136,9 @@ Lihat `env-inventory.md` bagian "Tooling migrasi data": `MIGRATION_DATA_ROOT`, `
 
 ## Catatan serah-terima
 Mulai dari `scripts/migration/README.md`. Jangan jalankan `supabase db reset --linked`. Dump/export hanya di `$MIGRATION_DATA_ROOT` (di luar repo), hapus sesuai prosedur `10-cutover.md` (cutover + 30 hari). Alat terpasang di mesin dev: `age`, `postgresql@17` (brew user-level) dan pgTAP v1.3.3 (build user-level + stub pg_cron di sharedir brew).
+
+## Temuan uji E2E sandbox (M-002) dan perbaikannya (2026-12-18)
+
+- **Snap lama bisa dibayar setelah payment dibatalkan/kedaluwarsa** (Midtrans tidak punya API untuk membatalkan Snap token yang belum dipakai; cancel = 404). Sebelumnya dana tertahan (`late_settlement` + refund manual). Migration `0036_late_settlement_revive`: `apply_payment_paid` menerima payment `cancelled`/`expired` bila order masih `pending_payment` / campaign ada, lalu menerapkannya seperti biasa (escrow/top-up + ledger, atomik, idempoten). Webhook: action `late_settlement_applied`; bila target tak lagi bisa dibayar (order dibatalkan, dst.) atau payment `failed` → `late_settlement` + alert admin seperti semula. Tes: vitest webhook (3 kasus), pgTAP `apply_payment_paid` (22 asersi) dan `expire_unattached_payments` (disesuaikan).
+- **Ledger bisa dihapus lewat `service_role`.** Migration `0037_ledger_append_only`: `service_role` hanya SELECT pada `transactions`, `payment_events`, `admin_actions` (penulisan sah lewat fungsi SECURITY DEFINER); trigger menolak perubahan kolom inti `transactions` (hanya `status`). Tes pgTAP `ledger_append_only` (9 asersi). Operator/migrasi data memakai koneksi Postgres owner dan tidak terpengaruh.
+- pgTAP: 27 berkas, 640 asersi, 0 gagal.

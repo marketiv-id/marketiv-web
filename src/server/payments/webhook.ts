@@ -14,9 +14,14 @@ import { callPaymentRpc } from "./payments";
  *
  * transaction_status                   → aksi
  *   settlement / capture+accept        → RPC apply_payment_paid (0026; idempoten)
- *                                         ↳ bila payment sudah expired/cancelled/failed:
- *                                           event `late_settlement` + alert (dana masuk
- *                                           tanpa efek → refund manual), TIDAK diabaikan
+ *                                         ↳ payment cancelled/expired (Snap lama masih dibayar;
+ *                                           Midtrans tak bisa membatalkan Snap yang belum
+ *                                           dipakai): dihidupkan kembali jadi paid bila order/
+ *                                           campaign masih bisa dibayar (0036), action
+ *                                           `late_settlement_applied`
+ *                                         ↳ bila tidak bisa (order sudah dibatalkan, dst.) atau
+ *                                           payment failed: event `late_settlement` + alert
+ *                                           (dana masuk tanpa efek → refund manual), TIDAK diabaikan
  *   pending / capture+challenge        → no-op
  *   capture (fraud lain), deny, failure → mark_payment_status failed
  *   expire                             → mark_payment_status expired
@@ -149,6 +154,20 @@ export async function handleMidtransNotification(ctx: WebhookContext, body: unkn
         p_gross_amount: Math.round(Number(n.gross_amount)),
       });
       return { status: "ok", paymentId: payment.id, paymentStatus: String(res?.status ?? "paid"), action: "apply_paid" };
+    }
+    if (payment.status === "cancelled" || payment.status === "expired") {
+      try {
+        const res = await callPaymentRpc<Record<string, unknown> | null>(ctx.db, "apply_payment_paid", {
+          p_payment_id: payment.id,
+          p_gateway_reference: n.order_id,
+          p_gross_amount: Math.round(Number(n.gross_amount)),
+        });
+        console.error(`[midtrans-webhook] late settlement diterapkan order_id=${n.order_id} (payment ${payment.status} → paid)`);
+        return { status: "ok", paymentId: payment.id, paymentStatus: String(res?.status ?? "paid"), action: "late_settlement_applied" };
+      } catch (err) {
+        // Target tak lagi bisa dibayar (409/404): dana tertahan → alert admin di bawah. Error server tetap dilempar (Midtrans mengirim ulang).
+        if (!(err instanceof HttpError) || err.status >= 500) throw err;
+      }
     }
     await recordEvent(ctx, n, "late_settlement");
     return { status: "ok", paymentId: payment.id, paymentStatus: payment.status, action: "late_settlement" };
