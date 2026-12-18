@@ -118,6 +118,12 @@ export function LoginForm({ next, role: initialRole = "umkm", initialBanner }: L
         <div className="rounded-xl border border-red-200/70 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
           Sesi sudah diakhiri otomatis demi keamanan.
         </div>
+        <Link
+          href={routes.appeal}
+          className="mt-4 flex min-h-[46px] w-full items-center justify-center rounded-full border border-orange-300 bg-white px-6 text-xs font-extrabold text-orange-700 transition-colors hover:bg-orange-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-orange-500/40 sm:text-sm"
+        >
+          Ajukan banding
+        </Link>
       </AuthCard>
     );
   }
