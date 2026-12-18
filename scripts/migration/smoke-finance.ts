@@ -211,7 +211,7 @@ async function campaignMoney(umkm: Actor, creator: Actor, adm: Actor): Promise<v
   created.campaigns.push(campaignId);
 
   const pay = await rpc<Record<string, unknown>>("create_payment", {
-    p_user_id: umkm.id, p_purpose: "campaign", p_amount: 100000, p_campaign_id: campaignId, p_fee_rate: 0.02,
+    p_user_id: umkm.id, p_purpose: "campaign", p_amount: 100000, p_campaign_id: campaignId,
   });
   created.payments.push(str(pay.paymentId));
   const ref = str(pay.gatewayReference);
@@ -260,7 +260,7 @@ async function rateCardMoney(umkm: Actor, creator: Actor, adm: Actor): Promise<v
   const orderId = str(accept.body.orderId);
 
   const pay = await rpc<Record<string, unknown>>("create_payment", {
-    p_user_id: umkm.id, p_purpose: "order", p_amount: 150000, p_order_id: orderId, p_fee_rate: 0.02,
+    p_user_id: umkm.id, p_purpose: "order", p_amount: 150000, p_order_id: orderId,
   });
   created.payments.push(str(pay.paymentId));
   expectStatus("webhook settlement order", await webhook(str(pay.gatewayReference), Number(pay.totalAmount)), 200);

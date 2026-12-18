@@ -15,6 +15,11 @@ import {
 /**
  * Pembayaran Midtrans (pengganti Function `create-payment` + `cancel-payment`).
  *
+ * Fee platform (top-up campaign) dihitung di DB oleh `create_payment` dari
+ * `private.finance_settings.fee_rate` (= `public.get_fee_rate()`, sumber yang
+ * sama dengan snapshot escrow); app TIDAK mengirim fee rate dan tidak membaca
+ * env `FEE_RATE` untuk jalur ini (M-005).
+ *
  * Urutan create:
  *   1. RPC `create_payment` (validasi kepemilikan/status/nominal + baris
  *      payment `pending`; payment pending yang ada dipakai ulang)
@@ -34,8 +39,6 @@ export interface PaymentContext {
   db: PaymentDb;
   userId: string;
   midtrans: MidtransConfig;
-  /** Fee platform campaign (env FEE_RATE, default 0.02). */
-  feeRate: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -60,11 +63,6 @@ interface PaymentRow {
   snapToken: string | null;
   redirectUrl: string | null;
   reused: boolean;
-}
-
-export function feeRateFromEnv(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = Number(env.FEE_RATE ?? 0.02);
-  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0.02;
 }
 
 /** Peta error RPC: SQLSTATE → HTTP, dengan `hint` dibawa sebagai `reason` untuk UI. */
@@ -141,7 +139,6 @@ export async function createPayment(ctx: PaymentContext, body: unknown): Promise
     p_amount: input.amount,
     p_order_id: input.purpose === "order" ? input.orderId : null,
     p_campaign_id: input.purpose === "campaign" ? input.campaignId : null,
-    p_fee_rate: ctx.feeRate,
   });
 
   if (row.reused) {
@@ -210,7 +207,7 @@ type LookupDb = Pick<AdminSupabaseClient, "rpc" | "from">;
  *   (Snap lama bisa dibayar sementara kunci order sudah dilepas).
  */
 export async function cancelPayment(
-  ctx: Omit<PaymentContext, "db" | "feeRate"> & { db: LookupDb },
+  ctx: Omit<PaymentContext, "db"> & { db: LookupDb },
   rawPaymentId: string,
 ): Promise<{ ok: true; paymentId: string; status: string }> {
   const paymentId = rawPaymentId.trim();

@@ -40,7 +40,7 @@ Kolom **Status** di tabel: **Wajib** = app gagal/fitur mati tanpa ini; **Opsiona
 | `MIDTRANS_ENV` | – | Usang (fallback) | – | – | Fallback lama untuk `MIDTRANS_IS_PRODUCTION` |
 | `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | – (publik) | Wajib untuk bayar | – | **UI Netlify** (Sandbox `SB-Mid-client-…` / production) | Snap.js di browser (`src/lib/midtrans/snap.ts`) |
 | `NEXT_PUBLIC_MIDTRANS_ENV` | – | Opsional | – | `netlify.toml` = `sandbox`; UI Production = `production` | Pilih script Snap sandbox/production |
-| `FEE_RATE` | – | Opsional | `0.02` | UI | Fee buyer-side top-up campaign (`create_payment`). Escrow memakai `private.finance_settings` di DB — lihat *Di luar env* |
+| `FEE_RATE` | – | Opsional | `0.02` | UI | **Tidak lagi dipakai jalur `create_payment`** (M-005, migration 0035): fee top-up campaign dan escrow sama-sama dari `private.finance_settings.fee_rate` (= `public.get_fee_rate()`) — lihat *Di luar env*. Sisa pemakai: tampilan komisi kreator di `src/server/creator/negotiations.ts` (display saja, tidak memindah uang) |
 
 ### Penarikan saldo (default = Function `request-withdrawal` lama)
 | Env | Status | Default | Dipakai untuk |
@@ -134,7 +134,7 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 | Supabase → Authentication → Emails / SMTP | SMTP (staging: Mailtrap sandbox), 4 template email (`supabase/templates/*`), OTP 6 digit / 900 dtk | Password SMTP rahasia — simpan di password manager |
 | Supabase → Authentication → Providers → Google | Client ID/Secret Google OAuth | Belum dikonfigurasi (wajib untuk Supabase produksi) |
 | hPanel Hostinger → Domains → DNS | Zona DNS `marketiv.id` (nameserver Hostinger `pixel`/`byte.dns-parking.com`) | Semua perubahan DNS lewat hPanel, bukan Appwrite Console. Snapshot 20 record + rollback: `10-cutover.md` §6 |
-| Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow & job `fee-rate-flip` |
+| Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow, fee top-up campaign (`create_payment`) & job `fee-rate-flip` |
 | Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `expire-unattached-payments`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
 | Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging: `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`. Produksi: domain final |
 | Netlify → Site configuration → Access & security → Visitor access | Proteksi login tim Netlify | Saat ini aktif untuk **semua** context (publik 401, termasuk Production). Go-live: ubah ke non-production only (X1, `10-cutover.md` langkah 29). Webhook Midtrans ke branch deploy tertolak 401 selama aktif |
@@ -164,5 +164,5 @@ Lalu (saat go-live): Midtrans production Notification URL → `https://marketiv.
 
 ## Isu yang diketahui
 1. **Periode observasi views di admin tidak membaca env.** Route admin `review-submission` memanggil RPC dengan default 72 jam; `NEXT_PUBLIC_VIEW_VALIDATION_DELAY_HOURS` hanya mengubah tampilan. Selama nilainya tetap 72 tidak berdampak. Bila diubah, perbaiki route admin agar meneruskan `p_observation_hours`.
-2. **Dua sumber fee rate:** `FEE_RATE` (env, fee top-up campaign) vs `private.finance_settings.fee_rate` (DB, escrow). Saat ini sama-sama 0.02; ubah keduanya bersamaan atau satukan ke `public.get_fee_rate()`.
+2. **Fee rate (M-005, selesai untuk jalur uang):** `create_payment` kini membaca `private.finance_settings.fee_rate` (sumber yang sama dengan escrow dan `public.get_fee_rate()`); env `FEE_RATE` tidak lagi dipakai jalur itu. Mengubah fee cukup lewat SQL (`update private.finance_settings …`). Sisa: `src/server/creator/negotiations.ts` masih memakai env `FEE_RATE` hanya untuk tampilan komisi kreator — samakan nilainya dengan DB atau pindahkan ke `get_fee_rate()` (di luar scope M-005).
 3. Env Appwrite usang masih di `netlify.toml` — hapus di Fase 11 bersama `src/lib/appwrite/**`.

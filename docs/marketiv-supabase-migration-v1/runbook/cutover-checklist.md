@@ -11,7 +11,7 @@ Aturan dasar: alur = muat data ke prod **sebelum** go-live (A-C), baru go-live (
 - [ ] #1 Putuskan plan Supabase prod (FREE/Pro, K1) dan verifikasi izin komersial FREE (K3). PEM
 - [ ] #2 Verifikasi project prod `ysbarznhzltqvyzlduoo` (`ap-southeast-1`, FREE, kosong). SUB + PEM
 - [ ] #3 Terapkan migration 0001-0007, 0010-0032 ke prod lewat `psql`/MCP (CLI tidak terpasang). SUB
-- [ ] #4 Verifikasi skema: 4 cron, 8 bucket, Realtime, advisor 0 lint kritis (Lampiran A.1-A.4). SUB
+- [ ] #4 Verifikasi skema: 5 cron, 8 bucket, Realtime, advisor 0 lint kritis (Lampiran A.1-A.4). SUB
 - [ ] #5 Auth prod: confirm email OFF, password min 8, OTP 6/900, Site URL + Redirect URL final, rate limit. PEM
 - [ ] #6 SMTP prod (K4) + SPF/DKIM/DMARC di hPanel (satu SPF) + 4 template; kirim OTP uji. PEM
 - [ ] #7 Google OAuth prod (consent In production, redirect URI Supabase prod). PEM
@@ -26,7 +26,7 @@ Aturan dasar: alur = muat data ke prod **sebelum** go-live (A-C), baru go-live (
 ## B. Muat data ke prod (prod belum melayani trafik)
 
 - [ ] #15 Pra-kondisi: prod kosong (A.4); backup asli + arsip `.tar.age` ada. SUB
-- [ ] #16 Nonaktifkan 4 cron prod (A.5). SUB
+- [ ] #16 Nonaktifkan 5 cron prod (A.5). SUB
 - [ ] #17 `import-backup` (kind cutover): 95 baris, 15 akun, 13 file. SUB
 - [ ] #18 `import-users` (`--dry-run`, lalu `--require-empty`): 15 akun, hash 11/2/2 (A.6). SUB
 - [ ] #19 `transform-load` (`--require-empty`, `--allow-reject` dua reject yang disetujui): tepat 2 reject. SUB
@@ -34,7 +34,7 @@ Aturan dasar: alur = muat data ke prod **sebelum** go-live (A-C), baru go-live (
 - [ ] #21 **`reconcile --fail-on-warn --cutover`**: exit 0 = GO data; exit 1 = berhenti (satu selisih = NO-GO). SUB
 - [ ] #22 Verifikasi SQL: 15/14, admin hanya `6a8cd8c4002ecd2aac61`, `finance_reconciliation` kosong (A.6-A.9). SUB
 - [ ] #23 Dump manual age + run workflow backup GitHub terhadap prod + uji dekripsi (satu-satunya titik pulih di FREE). SUB + PEM
-- [ ] #24 Aktifkan 4 cron prod (A.5). SUB
+- [ ] #24 Aktifkan 5 cron prod (A.5). SUB
 
 ## C. Build produksi tanpa publish dan QA
 
