@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { TosConsentGate } from "@/components/providers/TosConsentProvider";
@@ -97,6 +98,12 @@ export function RoleGuard({
             Akun kamu sedang ditangguhkan sehingga dashboard tidak dapat diakses.
             Hubungi admin Marketiv untuk proses peninjauan.
           </p>
+          <Link
+            href={routes.appeal}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-danger-strong px-5 text-sm font-extrabold text-white hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger-strong"
+          >
+            Ajukan banding
+          </Link>
         </div>
       </div>
     );

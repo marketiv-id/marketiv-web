@@ -80,6 +80,7 @@ export const routes = {
   verifyEmail: "/verify-email",
   forgotPassword: "/forgot-password",
   resetPassword: "/reset-password",
+  appeal: "/banding",
   onboarding: "/onboarding",
   panduan: "/panduan",
   tentangKami: "/tentang-kami",
