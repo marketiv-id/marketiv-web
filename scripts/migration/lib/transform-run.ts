@@ -28,7 +28,7 @@ import type { RejectRecord, Row, RunKind, StepState } from "./types.ts";
 export interface TransformOptions {
   run: RunDir;
   kind: RunKind;
-  /** local | staging (hanya untuk run.json/laporan). */
+  /** local | staging | prod (run.json/laporan; "prod" juga memperketat --require-empty). */
   target: string;
   db: TargetDb;
   dryRun: boolean;
@@ -240,8 +240,14 @@ export async function runTransformLoad(o: TransformOptions): Promise<TransformRe
   }
 
   const scopeTables = TABLES.filter((t) => !t.skip && t.pg !== "wallets" && (sel.all || sel.stages.has(t.stage) || sel.tables.has(t.pg))).map((t) => t.pg);
-  if (o.requireEmpty && !o.resume && !o.dryRun) {
-    const check = [...scopeTables, ...(stageSelected(7, sel) ? ["wallets"] : [])];
+  // --require-empty. Pada target prod pengecekannya diperketat: (1) mencakup SEMUA tabel data (bukan hanya yang dipilih
+  // --only/tahap), (2) --resume tanpa state sebelumnya (run-dir baru) TIDAK melewati pengecekan.
+  const isProd = o.target === "prod";
+  const hasPriorState = o.resume && readJson<StepState>(run.p("state", "transform-load.json")) !== null;
+  if (o.requireEmpty && !o.dryRun && (!o.resume || (isProd && !hasPriorState))) {
+    const check = isProd
+      ? [...new Set([...TABLES.filter((t) => !t.skip).map((t) => t.pg), "wallets"])]
+      : [...scopeTables, ...(stageSelected(7, sel) ? ["wallets"] : [])];
     const counts = await db.countRows(check);
     const nonEmpty = Object.entries(counts).filter(([, n]) => n > 0).map(([t]) => t);
     if (nonEmpty.length > 0) {

@@ -7,9 +7,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import type { CommonFlags } from "./cli.ts";
+import type { CommonFlags, Target } from "./cli.ts";
 import { Query, withRetry } from "./appwrite.ts";
 import { UsageError } from "./exit.ts";
+import { assertAppwriteKindForTarget } from "./guard.ts";
 import { openRunDir, type RunDir } from "./run-dir.ts";
 import { RUN_KINDS, type RunKind } from "./types.ts";
 
@@ -125,9 +126,10 @@ export function openExportRun(
   return { run, kind };
 }
 
-export function parseAppwriteKind(raw: Record<string, string | boolean | undefined>): "prod" | "staging" {
+export function parseAppwriteKind(raw: Record<string, string | boolean | undefined>, target?: Target): "prod" | "staging" {
   const v = raw.appwrite ?? "prod";
   if (v !== "prod" && v !== "staging") throw new UsageError("--appwrite harus prod atau staging");
+  if (target !== undefined) assertAppwriteKindForTarget(target, v);
   return v;
 }
 

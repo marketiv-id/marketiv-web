@@ -86,13 +86,14 @@ const reset = (args: string[], env: Record<string, string | undefined> = {}) =>
     env: { PATH: process.env.PATH, HOME: process.env.HOME, SUPABASE_URL: "http://127.0.0.1:54321", SUPABASE_SERVICE_ROLE_KEY: "kunci-uji", ...env } as NodeJS.ProcessEnv,
   });
 
-test("reset-target: tanpa --yes-wipe ditolak (exit 2); prod ditolak (exit 2); staging tanpa pin/ref benar ditolak guard (exit 3)", () => {
+test("reset-target: tanpa --yes-wipe ditolak (exit 2); prod ditolak (exit 3, guard); staging tanpa pin/ref benar ditolak guard (exit 3)", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "i3-rst-"));
   try {
     const noYes = reset(["--target", "local", "--run-dir", path.join(root, "a")]);
     assert.equal(noYes.status, 2);
     assert.match(noYes.stderr, /--yes-wipe/);
-    assert.equal(reset(["--target", "prod", "--yes-wipe", "--run-dir", path.join(root, "b")]).status, 2);
+    // env uji memuat SUPABASE_URL (env campur) dan reset-target tidak pernah boleh prod: keduanya exit 3
+    assert.equal(reset(["--target", "prod", "--yes-wipe", "--run-dir", path.join(root, "b")]).status, 3);
     // staging: SUPABASE_STAGING_REF tidak diset → guard
     const noPin = reset(["--target", "staging", "--yes-wipe", "--confirm-ref", "abcdefghijklmnopqrst", "--run-dir", path.join(root, "c")], { SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co" });
     assert.equal(noPin.status, 3);

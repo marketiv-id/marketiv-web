@@ -6,7 +6,8 @@
  * Sumber dan tujuan dipisah:
  *   --appwrite prod|staging   sumber Appwrite (default prod). Env: APPWRITE_* (prod) atau
  *                             APPWRITE_STAGING_* (staging) + APPWRITE_DATABASE_ID; project dikunci guard.
- *   --target local|staging    TUJUAN run (nama run-id; wajib karena parseCli bersama). Bukan sumber.
+ *   --target local|staging|prod   TUJUAN run (nama run-id; wajib karena parseCli bersama). Bukan sumber. prod = run cutover:
+ *                             hanya dengan --appwrite prod dan env tanpa campuran staging (guard exit 3); skrip ini tidak menyentuh Supabase.
  *
  * Folder run (di luar repo; dump berisi PII dan hash password):
  *   --run-dir <dir> | --run-id <id> | --out-dir <dir> (alias lama --run-dir)
@@ -41,7 +42,7 @@ await runMain(async () => {
     console.error("[UsageError] --limit tidak didukung oleh export-appwrite");
     return EXIT.USAGE;
   }
-  const appwriteKind = parseAppwriteKind(raw);
+  const appwriteKind = parseAppwriteKind(raw, common.target);
   const pageSize = parsePositiveInt(raw["page-size"], "--page-size", 5000);
   const { run, kind } = openExportRun(common, raw);
 

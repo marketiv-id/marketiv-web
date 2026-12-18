@@ -859,7 +859,8 @@ test("CLI: salah pakai = exit 2; guard (target local, DB bukan localhost) = exit
   try {
     const env = { SUPABASE_STAGING_DB_URL: URL_DB as string };
     assert.equal((await cli(["--run-dir", s.run.root], env)).status, 2, "tanpa --target");
-    assert.equal((await cli(["--target", "prod", "--run-dir", s.run.root], env)).status, 2, "--target prod ditolak");
+    assert.equal((await cli(["--target", "production", "--run-dir", s.run.root], env)).status, 2, "--target tak dikenal ditolak");
+    assert.equal((await cli(["--target", "prod", "--run-dir", s.run.root], env)).status, 3, "--target prod dengan env DB lokal tercampur ditolak guard");
     assert.equal((await cli(["--target", "local"], env)).status, 2, "tanpa --run-dir");
     assert.equal((await cli(["--target", "local", "--run-dir", s.run.root, "--allow-reject", "ngawur"], env)).status, 2);
     assert.equal((await cli(["--target", "local", "--run-dir", s.run.root, "--tidak-ada"], env)).status, 2);

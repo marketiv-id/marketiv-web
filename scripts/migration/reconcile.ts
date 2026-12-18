@@ -8,11 +8,11 @@
  *      i-cutover-preflight j-rejects k-health  (lihat lib/reconcile-checks.ts).
  *
  * Backend data:
- *   - pg   : SUPABASE_STAGING_DB_URL diset -> semua cek.
- *   - rest : hanya SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY -> cek yang bisa lewat PostgREST. Cek lain = SKIPPED
+ *   - pg   : SUPABASE_STAGING_DB_URL (prod: SUPABASE_PROD_DB_URL) diset -> semua cek.
+ *   - rest : hanya SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (prod: SUPABASE_PROD_URL + SUPABASE_PROD_SERVICE_ROLE_KEY) -> cek yang bisa lewat PostgREST. Cek lain = SKIPPED
  *            dan dihitung WARN (dengan --fail-on-warn = NO-GO).
  *
- * Flag bersama (lib/cli.ts): --target local|staging (wajib) --run-dir|--run-id --dry-run --confirm-ref --only a,b
+ * Flag bersama (lib/cli.ts): --target local|staging|prod (wajib; prod: --confirm-ref = ref prod terkunci, env SUPABASE_PROD_*, tanpa wildcard di --allow-reject) --run-dir|--run-id --dry-run --confirm-ref --only a,b
  * Flag tambahan:
  *   --fail-on-warn               WARN dan SKIPPED-yang-dihitung-WARN juga NO-GO
  *   --cutover                    pra-flight cutover: withdrawal processing / escrow releasing / payment pending = FAIL
@@ -30,10 +30,10 @@
 import pg from "pg";
 
 import { parseCli } from "./lib/cli.ts";
-import { optionalEnv } from "./lib/env.ts";
+import { optionalEnv, readSupabaseEnv } from "./lib/env.ts";
 import { EXIT, GuardError, UsageError, runMain } from "./lib/exit.ts";
 import { openExportRun } from "./lib/export-common.ts";
-import { assertDbUrl } from "./lib/guard.ts";
+import { assertDbUrl, assertNoWildcardAllowReject } from "./lib/guard.ts";
 import { createLogger } from "./lib/logger.ts";
 import { parseAllowReject } from "./lib/reconcile-core.ts";
 import { pgDb, restDb, supabaseRest } from "./lib/reconcile-data.ts";
@@ -53,32 +53,34 @@ await runMain(async () => {
   if (common.limit !== undefined || common.resume || common.requireEmpty) throw new UsageError("--limit/--resume/--require-empty tidak berlaku untuk reconcile");
   if (!common.runDir && !common.runId && !raw["out-dir"]) throw new UsageError("--run-dir (atau --run-id) wajib: reconcile membaca export/ dan menulis reports/ di sana");
   const allowSpec = typeof raw["allow-reject"] === "string" ? raw["allow-reject"] : "";
+  assertNoWildcardAllowReject(common.target, allowSpec); // prod: wildcard ditolak selalu (di mode --cutover juga ditolak oleh cek j-rejects)
   try {
     parseAllowReject(allowSpec);
   } catch (err) {
     throw new UsageError((err as Error).message);
   }
   const signedCheck = optionalEnv("RECONCILE_SIGNED_CHECK") === "1";
-  const haveRest = Boolean(optionalEnv("SUPABASE_URL") && optionalEnv("SUPABASE_SERVICE_ROLE_KEY"));
-  if (signedCheck && !haveRest) throw new UsageError("RECONCILE_SIGNED_CHECK=1 butuh SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (klien service role untuk signed URL)");
+  const senv = readSupabaseEnv(common.target); // per target: prod hanya SUPABASE_PROD_*, lainnya hanya SUPABASE_*
+  const haveRest = Boolean(senv.url && senv.serviceRoleKey);
+  if (signedCheck && !haveRest) throw new UsageError(`RECONCILE_SIGNED_CHECK=1 butuh ${senv.names.url} + ${senv.names.serviceRoleKey} (klien service role untuk signed URL)`);
 
   const { run, kind } = openExportRun(common, raw);
   const log = createLogger(run, "reconcile");
 
   // --- backend data (guard dijalankan SEBELUM koneksi apa pun) ---
-  const dbUrl = optionalEnv("SUPABASE_STAGING_DB_URL");
+  const dbUrl = senv.dbUrl;
   let db: Db;
   let close: () => Promise<void> = async () => undefined;
   let supabaseUrl: string | undefined;
   let admin: ReturnType<typeof createSupabase>["admin"] | undefined;
-  if (common.target === "staging" || haveRest) {
+  if (common.target !== "local" || haveRest) {
     const sb = createSupabase({ target: common.target, confirmRef: common.confirmRef });
     supabaseUrl = sb.url;
     admin = sb.admin;
     close = sb.close;
     db = sb.pool ? pgDb(sb.pool) : restDb(supabaseRest(sb.admin));
   } else {
-    if (!dbUrl) throw new UsageError("Butuh SUPABASE_STAGING_DB_URL (pg lokal) atau SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY");
+    if (!dbUrl) throw new UsageError(`Butuh ${senv.names.dbUrl} (pg lokal) atau ${senv.names.url} + ${senv.names.serviceRoleKey}`);
     assertDbUrl({ target: common.target, dbUrl });
     const pool = new pg.Pool({ connectionString: dbUrl, max: 2 });
     close = async () => void (await pool.end());
@@ -91,7 +93,7 @@ await runMain(async () => {
     try {
       hosts.add(new URL(u).hostname.toLowerCase());
     } catch {
-      throw new UsageError("URL host tidak valid di env (SUPABASE_URL/APP_ORIGIN)");
+      throw new UsageError("URL host tidak valid di env (URL Supabase target/APP_ORIGIN)");
     }
   };
   addHost(supabaseUrl);

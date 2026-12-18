@@ -6,7 +6,7 @@
  * karena shim harness). TIDAK menyentuh skema, migration, bucket, policy, cron, publication, fungsi, view.
  * JANGAN PERNAH dipakai bersama `supabase db reset --linked`.
  *
- * Syarat: --yes-wipe (tanpa itu exit 2), --target local|staging (prod ditolak parser), staging wajib --confirm-ref
+ * Syarat: --yes-wipe (tanpa itu exit 2), --target local|staging (prod DITOLAK oleh denyProd, exit 3), staging wajib --confirm-ref
  * sama dengan SUPABASE_STAGING_REF terpin (lib/guard.ts; salah → exit 3).
  *
  * Flag: --target, --confirm-ref, --yes-wipe, --dry-run (hanya hitung), --run-dir|--run-id, --kind.
@@ -15,6 +15,7 @@
  * Exit: 0 kosong, 1 masih ada sisa, 2 salah pakai (termasuk tanpa --yes-wipe), 3 guard, 4 jaringan/DB.
  */
 import { parseCli } from "./lib/cli.ts";
+import { denyProd } from "./lib/guard.ts";
 import { EXIT, runMain, UsageError } from "./lib/exit.ts";
 import { openExportRun } from "./lib/export-common.ts";
 import { createLogger } from "./lib/logger.ts";
@@ -27,6 +28,7 @@ await runMain(async () => {
     kind: { type: "string" },
     "yes-wipe": { type: "boolean", default: false },
   });
+  denyProd(common.target, "reset-target"); // penghapus data: tidak pernah boleh menyentuh prod
   if (!raw["yes-wipe"]) throw new UsageError("reset-target menghapus SEMUA data target: tambahkan --yes-wipe untuk melanjutkan");
   const { run, kind } = openExportRun(common, raw);
   const init = { kind, target: common.target };

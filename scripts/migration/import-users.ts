@@ -16,12 +16,16 @@
  *   - Idempoten: akun yang sudah ada di legacy_user_map dilewati; "already registered" dicocokkan lewat
  *     app_metadata.legacy_user_id, selain itu reject `email_dipakai_akun_lain`.
  *
- * Flag bersama (lib/cli.ts): --target local|staging, --run-dir/--run-id, --dry-run, --confirm-ref, --only <legacyId,...>,
- *   --resume, --limit. Khusus:
+ * Flag bersama (lib/cli.ts): --target local|staging|prod, --run-dir/--run-id, --dry-run, --confirm-ref, --only <legacyId,...>,
+ *   --resume, --limit, --require-empty (HANYA --target prod; lainnya diabaikan). Khusus:
  *   --no-passwords           jangan impor hash password (default: hash diimpor)
  *   --auth-backend rest|pg   rest (default) = GoTrue admin API via supabase-js. pg = INSERT langsung ke auth.users shim
  *                            harness lokal; HANYA valid dengan --target local dan SUPABASE_STAGING_DB_URL (bukan jalur produksi).
  *   --kind <rehearsal1|rehearsal2|synthetic|cutover|test>  (default: dari run-id, kalau tidak rehearsal1)
+ *
+ * --target prod (guard di lib/guard.ts): env SUPABASE_PROD_URL + SUPABASE_PROD_SERVICE_ROLE_KEY (+ SUPABASE_PROD_DB_URL opsional),
+ *   --confirm-ref = ref prod terkunci dan --require-empty WAJIB (kecuali --dry-run): auth.users dan legacy_user_map harus 0.
+ *   Env keluarga staging/lokal yang tercampur ditolak (exit 3). --auth-backend pg tetap hanya local.
  *
  * Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (+ SUPABASE_STAGING_REF/--confirm-ref untuk staging);
  *   SUPABASE_STAGING_DB_URL opsional (dipakai untuk legacy_user_map/migration_rejects bila ada; wajib untuk --auth-backend pg).
@@ -36,9 +40,10 @@
  *   cd scripts/migration && npm ci
  *   node import-users.ts --target staging --confirm-ref <ref> --run-dir <run-dir>
  */
-import { PgAuthAdmin, RestAuthAdmin, type AuthAdminPort } from "./lib/auth-port.ts";
+import { PgAuthAdmin, pgCountAuthUsers, RestAuthAdmin, restCountAuthUsers, type AuthAdminPort } from "./lib/auth-port.ts";
 import { parseCli } from "./lib/cli.ts";
 import { GuardError, runMain, UsageError } from "./lib/exit.ts";
+import { assertProdWriteFlags } from "./lib/guard.ts";
 import { openExportRun } from "./lib/export-common.ts";
 import { runImportUsers } from "./lib/import-users-run.ts";
 import { PgMapStore, RestMapStore, type LegacyMapStore } from "./lib/import-users-store.ts";
@@ -56,7 +61,8 @@ await runMain(async () => {
     throw new GuardError("--auth-backend pg hanya valid dengan --target local (staging/prod wajib GoTrue lewat rest)");
   }
   if (common.batchSize !== 200) console.error("[info] --batch-size diabaikan oleh import-users (akun dibuat satu per satu)");
-  if (common.requireEmpty) console.error("[info] --require-empty diabaikan oleh import-users");
+  assertProdWriteFlags(common, "import-users");
+  if (common.requireEmpty && common.target !== "prod") console.error("[info] --require-empty diabaikan oleh import-users (hanya berlaku untuk --target prod)");
 
   const { run, kind } = openExportRun(common, raw);
   const sb = createSupabase({ target: common.target, confirmRef: common.confirmRef });
@@ -70,8 +76,9 @@ await runMain(async () => {
     }
     const store: LegacyMapStore = sb.pool ? new PgMapStore(sb.pool) : new RestMapStore(sb.admin);
 
+    const countAuthUsers = sb.pool ? () => pgCountAuthUsers(sb.pool as NonNullable<typeof sb.pool>) : () => restCountAuthUsers(sb.admin);
     const summary = await runImportUsers(
-      { port, store },
+      { port, store, countAuthUsers },
       {
         run,
         kind,
@@ -79,6 +86,7 @@ await runMain(async () => {
         noPasswords: Boolean(raw["no-passwords"]),
         dryRun: common.dryRun,
         resume: common.resume,
+        requireEmpty: common.target === "prod" && common.requireEmpty,
         only: common.only,
         limit: common.limit,
       },

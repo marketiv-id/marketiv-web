@@ -11,6 +11,20 @@ import { assertOutsideRepo, makeRunId, openRunDir, REPO_ROOT } from "../run-dir.
 import { OLD_URL_RE_G, parseOldUrl, privateFileUrl, publicObjectUrl } from "../storage-url.ts";
 
 const REF = "zwrzwkesaetzbnajjxqc";
+/** Env keluarga staging/lokal dikosongkan: test:int menyetel SUPABASE_STAGING_DB_URL dan parser prod menolak env campur. */
+const CLEAN_PROD_ENV: Record<string, undefined> = {
+  SUPABASE_URL: undefined,
+  SUPABASE_SERVICE_ROLE_KEY: undefined,
+  SUPABASE_STAGING_REF: undefined,
+  SUPABASE_STAGING_DB_URL: undefined,
+  SUPABASE_PROD_REF: undefined,
+  APPWRITE_PROJECT_ID: undefined,
+  APPWRITE_ENDPOINT: undefined,
+  APPWRITE_STAGING_PROJECT_ID: undefined,
+  APPWRITE_STAGING_ENDPOINT: undefined,
+  APPWRITE_STAGING_API_KEY: undefined,
+  APPWRITE_STAGING_DATABASE_ID: undefined,
+};
 const withEnv = (env: Record<string, string | undefined>, fn: () => void) => {
   const prev: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(env)) {
@@ -90,10 +104,11 @@ test("guard: project Appwrite dikunci", () => {
   assert.throws(() => assertAppwriteProject("6a8c45ef0023ae195594", "staging"), GuardError);
 });
 
-test("cli: flag tak dikenal, prod, dan target wajib ditolak (exit 2)", () => {
+test("cli: flag tak dikenal, target tak dikenal, dan target wajib ditolak (exit 2); prod diterima parser (pagar ada di guard)", () => {
   assert.throws(() => parseCli(["--target", "local", "--nope"]), UsageError);
-  assert.throws(() => parseCli(["--target", "prod"]), UsageError);
+  assert.throws(() => parseCli(["--target", "production"]), UsageError);
   assert.throws(() => parseCli([]), UsageError);
+  withEnv(CLEAN_PROD_ENV, () => assert.equal(parseCli(["--target", "prod"]).common.target, "prod"));
   const { common } = parseCli(["--target", "staging", "--confirm-ref", REF, "--only", "a,b", "--batch-size", "50", "--dry-run"]);
   assert.deepEqual(common.only, ["a", "b"]);
   assert.equal(common.batchSize, 50);
