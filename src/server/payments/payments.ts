@@ -22,7 +22,10 @@ import {
  *   3. RPC `attach_payment_gateway` (snap_token + redirect_url)
  * Kegagalan Snap: campaign → payment `failed`; order → tetap `pending`
  * (Snap mungkin sudah terbuat walau respons hilang; retry mendapat
- * `payment_preparing`, bukan jalur bayar kedua — perilaku lama).
+ * `payment_preparing`, bukan jalur bayar kedua — perilaku lama). Payment
+ * tanpa snap_token/redirect_url > 15 menit di-`expired` oleh job pg_cron
+ * `expire-unattached-payments` (M-006), sehingga retry berikutnya membuat
+ * payment baru.
  */
 
 export type PaymentDb = Pick<AdminSupabaseClient, "rpc">;

@@ -135,7 +135,7 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 | Supabase → Authentication → Providers → Google | Client ID/Secret Google OAuth | Belum dikonfigurasi (wajib untuk Supabase produksi) |
 | hPanel Hostinger → Domains → DNS | Zona DNS `marketiv.id` (nameserver Hostinger `pixel`/`byte.dns-parking.com`) | Semua perubahan DNS lewat hPanel, bukan Appwrite Console. Snapshot 20 record + rollback: `10-cutover.md` §6 |
 | Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow & job `fee-rate-flip` |
-| Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
+| Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `expire-unattached-payments`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
 | Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging: `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`. Produksi: domain final |
 | Netlify → Site configuration → Access & security → Visitor access | Proteksi login tim Netlify | Saat ini aktif untuk **semua** context (publik 401, termasuk Production). Go-live: ubah ke non-production only (X1, `10-cutover.md` langkah 29). Webhook Midtrans ke branch deploy tertolak 401 selama aktif |
 | Netlify → Deploys → Auto publishing | Publikasi otomatis deploy produksi | Saat ini AKTIF. **Stop auto publishing sebelum merge ke `production`** (langkah 12); tetap mati sampai pemilik memutuskan (K10) |
