@@ -23,6 +23,7 @@ name: Backup Supabase
 #   SUPABASE_URL               secret/variabel  https://<ref>.supabase.co   (job backup-storage)
 #   SUPABASE_SERVICE_ROLE_KEY  secret  (job backup-storage; rahasia tertinggi, hanya dipakai membaca Storage)
 #
+# Catatan teknis: konteks `runner` hanya valid di level step; BACKUP_OUT_ROOT diset lewat $GITHUB_ENV (dari $RUNNER_TEMP) di step pertama tiap job.
 # Catatan operasional: GitHub menonaktifkan workflow terjadwal di repo publik setelah 60 hari tanpa aktivitas repo;
 # cek tab Actions berkala. Jadwal memakai UTC; menit ganjil menghindari antrean jam bulat.
 
@@ -50,9 +51,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 19 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      BACKUP_OUT_ROOT: ${{ runner.temp }}/backup-out
     steps:
+      # Konteks `runner` TIDAK tersedia di jobs.<id>.env (workflow dianggap tidak valid); set lewat $RUNNER_TEMP di step.
+      - name: Tentukan direktori keluaran backup
+        run: echo "BACKUP_OUT_ROOT=$RUNNER_TEMP/backup-out" >> "$GITHUB_ENV"
+
       - name: Checkout (hanya skrip backup)
         uses: actions/checkout@v4
         with:
@@ -124,9 +127,11 @@ jobs:
     if: (github.event_name == 'workflow_dispatch' && inputs.include_storage) || github.event.schedule == '47 19 * * 0'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      BACKUP_OUT_ROOT: ${{ runner.temp }}/backup-storage-out
     steps:
+      # Konteks `runner` TIDAK tersedia di jobs.<id>.env (workflow dianggap tidak valid); set lewat $RUNNER_TEMP di step.
+      - name: Tentukan direktori keluaran backup
+        run: echo "BACKUP_OUT_ROOT=$RUNNER_TEMP/backup-storage-out" >> "$GITHUB_ENV"
+
       - name: Checkout (hanya skrip backup)
         uses: actions/checkout@v4
         with:

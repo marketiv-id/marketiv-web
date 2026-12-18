@@ -112,6 +112,21 @@ gh run download <run_id> --repo marketiv-id/marketiv-web -n supabase-db-<run_id>
 sha256sum -c *.dump.age.sha256
 ```
 
+### 5.0 Uji dekripsi cepat — **PEMILIK**
+
+Pastikan artifact bisa dibuka dengan private key pemilik sebelum mengandalkannya. Ganti `<PATH_KUNCI_PRIVAT_PEMILIK>`
+dengan lokasi file key `age` pemilik (jangan dibagikan ke siapa pun, termasuk agen/chat).
+
+```bash
+# DB: dekripsi lalu daftar isi dump (harus mencetak banyak entri, bukan error)
+age -d -i <PATH_KUNCI_PRIVAT_PEMILIK> -o /tmp/dump.pgdump ./<waktu>-prod.dump.age && pg_restore -l /tmp/dump.pgdump | head; rm -f /tmp/dump.pgdump
+# Storage: dekripsi langsung ke daftar isi tar (tanpa menulis arsip plaintext)
+age -d -i <PATH_KUNCI_PRIVAT_PEMILIK> ./<waktu>.tar.gz.age | tar tzf - | head
+```
+
+Lulus = `pg_restore -l` / `tar tzf` mencantumkan entri. `age: error: no identity matched any of the recipients` berarti key
+tidak cocok dengan `BACKUP_AGE_RECIPIENT` saat enkripsi.
+
 ### 5.1 Restore ke Postgres lokal (uji, tanpa menyentuh Supabase)
 
 Database target lokal harus ada dan kosong; host dipaksa `127.0.0.1/localhost`.
