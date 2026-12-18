@@ -27,6 +27,7 @@ Exit code: `0` sukses · `1` selesai tapi ada reject/selisih (reconcile 1 = **NO
 | Urutan | Skrip | Fungsi |
 |---|---|---|
 | 1 | `export-appwrite.ts --appwrite prod` | Export semua tabel + akun Auth; verifikasi baris == total Appwrite; sha256; `--resume`. |
+| 1 | `import-backup.ts --backup-dir <folder>` | Alternatif export: ubah hasil `backup/export-appwrite-backup.mjs` (backup prod) jadi run-dir yang sama; guard project prod + cocokkan jumlah baris. |
 | 1 | `export-storage.ts` | Unduh file per bucket + metadata (owner dari `$permissions`, fallback dari baris DB). |
 | 2 | `import-users.ts [--no-passwords]` | `auth.users` lewat Admin API dengan hash Argon2id apa adanya; isi `legacy_user_map`; admin hanya allowlist. `--auth-backend pg` hanya `--target local`. |
 | 3 | `transform-load.ts [--refresh] [--allow-reject tabel:alasan]` | Tahap 1–6 + pasca-muat (wallet dibangun dari ledger, backfill kuota, `shared_with_order_id`); reject ke `migration_rejects` + `rejects/*.jsonl`. |
@@ -43,6 +44,7 @@ Contoh gladi lokal:
 ```bash
 scripts/migration/local-pg/local-pg.sh up && scripts/migration/local-pg/local-pg.sh reset
 cd scripts/migration && REQ_EMPTY=1 ./rehearse-local.sh gladi --reset
+# dari backup prod: FROM_BACKUP=~/Downloads/backup_marketiv ALLOW_REJECT='ai_requests:not_null_violation,wallets:wallet_user_tanpa_baris_users' REQ_EMPTY=1 ./rehearse-local.sh bk --reset
 # fixture ber-ledger skala (D9): ./rehearse-local.sh d9 --synthetic-ledger --scale 20 --reset
 ```
 

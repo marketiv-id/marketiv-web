@@ -186,6 +186,12 @@ test("wallet dibangun dari ledger, bukan dari kolom Appwrite; pending_balance se
   assert.match(walletId("11111111-1111-4111-8111-111111111111"), /^mig_wallet_[0-9a-f]{32}$/);
 });
 
+test("wallet legacy milik akun tanpa baris users (A5) di-flag, tidak hilang diam-diam", () => {
+  const plan = buildWallets({ userIds: ["u1"], legacyWallets: [W("w1", "u1", 0), W("wA5", "uA5", 7000)], ledger: new Map(), pendingRewardByUser: new Map() });
+  assert.deepEqual(plan.flags, [{ sourceId: "wA5", reason: "wallet_user_tanpa_baris_users", detail: { field: "user_id+balance" } }]);
+  assert.deepEqual(plan.rows.map((r) => r.user_id), ["u1"]);
+});
+
 test("invarian: pending_balance wallet hasil ledger SELALU 0 walau ada reward pending", () => {
   const ledger = computeLedgerTotals([{ userId: "u1", type: "release", amount: 9000 }]);
   const plan = buildWallets({ userIds: ["u1"], legacyWallets: [W("w1", "u1", 9000, 4000)], ledger, pendingRewardByUser: new Map([["u1", 4000]]) });

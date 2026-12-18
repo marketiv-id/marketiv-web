@@ -8,6 +8,7 @@
   },
   "scripts": {
     "export": "node export-appwrite.ts",
+  "import-backup": "node import-backup.ts",
     "export-storage": "node export-storage.ts",
     "import-users": "node import-users.ts",
     "transform-load": "node transform-load.ts",

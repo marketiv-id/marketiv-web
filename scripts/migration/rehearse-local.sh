@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gladi LOKAL end-to-end di Postgres lokal (local-pg): fixture -> import-users -> transform-load -> copy-storage -> reconcile.
-# Mencatat durasi tiap skrip. Tidak menyentuh jaringan eksternal. Pemakaian:
+# FROM_BACKUP=<folder backup_marketiv> memakai backup prod (import-backup.ts) sebagai ganti fixture. Mencatat durasi tiap skrip. Tidak menyentuh jaringan eksternal. Pemakaian:
 #   ./rehearse-local.sh <label> [--anomalies] [--synthetic-ledger --scale N] [--reset] [--rerun <run-dir>]
 set -uo pipefail
 umask 077
@@ -20,7 +20,10 @@ node local-pg/storage-server.mjs "$ROOT/local-storage" 54321 & SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
 declare -A MS
 step() { local n="$1"; shift; local t0=$(date +%s%N); "$@" >"$RUN/logs/rehearse-$n.out" 2>"$RUN/logs/rehearse-$n.err"; local rc=$?; MS[$n]=$(( ($(date +%s%N)-t0)/1000000 )); echo "$n rc=$rc ms=${MS[$n]}"; return $rc; }
-if [ -z "$RERUN" ]; then node make-fixture.ts --out "$RUN" "${FIXARGS[@]}" >/dev/null || exit 2; fi
+if [ -z "$RERUN" ]; then
+  if [ -n "${FROM_BACKUP:-}" ]; then node import-backup.ts --backup-dir "$FROM_BACKUP" --target local --run-dir "$RUN" --kind rehearsal1 >/dev/null || { echo "import-backup gagal"; exit 2; }
+  else node make-fixture.ts --out "$RUN" "${FIXARGS[@]}" >/dev/null || exit 2; fi
+fi
 mkdir -p "$RUN/logs"
 C=(--target local --run-dir "$RUN")
 step import-users node import-users.ts "${C[@]}" --auth-backend pg

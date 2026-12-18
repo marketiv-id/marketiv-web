@@ -51,7 +51,7 @@
    - Uji restore dari backup ke Supabase staging minimal sekali sebelum cutover.
 
 ## Gladi resik
-- [ ] Gladi 1 di Supabase staging dengan salinan data prod terbaru. Catat durasi tiap skrip. _(BELUM: sesi ini hanya gladi lokal dengan fixture; lihat progress/fase-09.md)_
+- [ ] Gladi 1 di Supabase staging dengan salinan data prod terbaru. Catat durasi tiap skrip. _(BELUM di staging. Gladi LOKAL dengan fixture dan dengan backup prod 2026-10-31: GO; lihat progress/fase-09.md)_
 - [ ] Perbaiki temuan, lalu gladi 2 dari kondisi kosong (`supabase db reset` di staging).
 - [ ] QA penuh di preview staging, termasuk login memakai akun hasil migrasi dengan password lama (atau alur reset paksa bila memakai rencana B).
 - [ ] Tetapkan durasi jendela maintenance = durasi gladi × 1,5.

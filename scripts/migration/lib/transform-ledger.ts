@@ -61,6 +61,7 @@
  *   wallet_tanpa_ledger  : saldo/pending legacy > 0 tetapi user tidak punya ledger sama sekali
  *   wallet_selisih_ledger: saldo legacy != Σ ledger termuat
  *   wallet_pending_selisih: pending legacy != Σ reward pending (L3)
+ *   wallet_user_tanpa_baris_users : wallet legacy milik akun tanpa baris users (A5): tidak dimuat; field bersaldo di detail;
  *   wallet_ganda         : lebih dari satu wallet legacy untuk satu user (yang terawal dipakai sebagai pembanding);
  *                          detail.field = `user_id` (+`balance`/`pending` bila wallet kedua bersaldo)
  */
@@ -323,6 +324,15 @@ export function buildWallets(input: BuildWalletsInput): WalletPlan {
       continue;
     }
     legacyByUser.set(w.userId, w);
+  }
+
+  // Wallet legacy milik akun yang TIDAK punya baris public.users (mis. A5: akun Auth tanpa baris users): tidak bisa dimuat
+  // (FK wallets.user_id -> users). Jangan hilang diam-diam: flag; detail hanya nama field yang bersaldo.
+  const loadedUsers = new Set(input.userIds);
+  for (const [uid, w] of legacyByUser) {
+    if (loadedUsers.has(uid)) continue;
+    const money = [w.balance !== 0 ? "balance" : "", w.pending !== 0 ? "pending" : ""].filter(Boolean);
+    flags.push({ sourceId: w.id, reason: "wallet_user_tanpa_baris_users", detail: { field: ["user_id", ...money].join("+") } });
   }
 
   const rows: WalletRow[] = [];
