@@ -225,6 +225,20 @@ test("blob rusak (sha256/ukuran tak cocok indeks) ditolak blob_rusak", async () 
   }
 });
 
+test("blob SAMA ukuran tapi isi beda (korupsi diam-diam) ditolak blob_rusak lewat sha256", async () => {
+  const { t, go } = setup({ logos: [{ id: "l1" }] });
+  try {
+    const f = t.run.p("storage", "logos", "blobs", "l1");
+    const size = fs.statSync(f).size;
+    fs.writeFileSync(f, Buffer.alloc(size, 0x41)); // ukuran persis sama, isi lain
+    const r = await go({ phase: "upload" });
+    assert.equal(r.upload?.rejectsByReason.blob_rusak, 1);
+    assert.equal(r.exitCode, EXIT.REJECTS);
+  } finally {
+    t.cleanup();
+  }
+});
+
 test("rewrite: URL ke file yang ditolak/tak ada => reject, URL lama dibiarkan, exit 1; --allow-reject menjelaskan sisa", async () => {
   const { t, db, go } = setup({ logos: [{ id: "ok1" }, { id: "noown", owner: null }] });
   try {

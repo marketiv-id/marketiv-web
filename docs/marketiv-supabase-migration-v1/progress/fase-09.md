@@ -42,9 +42,9 @@
 | Perintah / skenario | Hasil |
 |---|---|
 | `scripts/migration`: `npm run typecheck` | lulus |
-| `scripts/migration`: `npm test` (tanpa DB) | 271 tes: 220 lulus, 51 skip (butuh PG), 0 gagal |
-| `scripts/migration`: `npm run test:int` dengan Postgres lokal | 271/271 lulus |
-| pgTAP (`local-pg.sh pgtap`) | 23 berkas, 0 gagal (577 asersi) |
+| `scripts/migration`: `npm test` (tanpa DB) | 273 tes: 222 lulus, 51 skip (butuh PG), 0 gagal |
+| `scripts/migration`: `npm run test:int` dengan Postgres lokal | 273/273 lulus |
+| pgTAP (`local-pg.sh pgtap`, DB di-reset dulu) | 24 berkas, 0 gagal (585 asersi; baru `migration_rejects.test.sql`) |
 | Root: `npm run typecheck`, `npm test -- --run` | lulus; 984 tes lulus |
 | Root: `npm run lint` | 4 error lama (komponen create-campaign/demo bar; CI non-blocking), 47 warning; tidak ada file `src/` yang saya ubah |
 | `admin/`: typecheck + `npm test -- --run` | lulus; 178 tes lulus |
@@ -62,7 +62,7 @@ Durasi gladi LOKAL (fixture kecil; tidak mewakili data/jaringan nyata): import-u
 ## Review independen
 - R1 (kebenaran/idempotensi): tidak ada bug KRITIS; 1 TINGGI (reconcile bisa false-GO lewat penghitungan reject) dan beberapa SEDANG (drift isi tak terdeteksi, `--refresh` membalik rewrite URL, ledger refund/withdrawal gagal) — **semua sudah diperbaiki + diuji**.
 - R2 (keamanan): 2 TINGGI (bypass guard URL DB, ref staging tak dikunci) + SEDANG — **diperbaiki**. Sisa RENDAH: sequence identity `migration_rejects_id_seq` tak di-revoke eksplisit (belum diverifikasi di Supabase asli), pin action ke SHA (ikut konvensi `ci.yml`: tag major), cek `startsWith` tanpa `realpath` di skrip backup `.mjs`.
-- R3 (kualitas uji): lihat bagian "Isu terbuka".
+- R3 (kualitas uji): 47 mutan diuji, 44 mati; yang selamat sudah ditutup uji baru (blob sama-ukuran-isi-beda → `blob_rusak`, invarian `pending_balance=0`, pgTAP `migration_rejects`); `test:int` dua kali berturut-turut hijau (tak flaky). Catatan: pgTAP harus dijalankan pada DB hasil `local-pg.sh reset` (data sisa `test:int` membuat 2 berkas pgTAP lama gagal). Lima mutan guard/parser terakhir tak sempat dijalankan R3, dua di antaranya saya cek manual (guard, allowlist: terbunuh).
 
 ## Env / secret baru (nama saja)
 Lihat `env-inventory.md` bagian "Tooling migrasi data": `MIGRATION_DATA_ROOT`, `APPWRITE_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STAGING_DB_URL`, `APP_ORIGIN`, `RECONCILE_*`; GitHub: `SUPABASE_DB_URL`, `BACKUP_AGE_RECIPIENT`.
