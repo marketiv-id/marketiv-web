@@ -145,14 +145,21 @@ export function convertValue(col: ColumnMap, v: unknown, ctx: ConvertCtx): unkno
       const key = String(v).trim();
       if (key === "") return null;
       const uuid = ctx.userMap.get(key);
-      if (!uuid) throw new RowRejected(`user_tidak_dikenal:${col.pg}`);
+      if (!uuid) {
+        if (col.nullable) {
+          ctx.note("user_nullable_tak_dikenal");
+          return null;
+        }
+        throw new RowRejected(`user_tidak_dikenal:${col.pg}`);
+      }
       return uuid;
     }
     case "text_array": {
       let arr: unknown = v;
       if (typeof v === "string") {
+        // "[...]" = JSON; selain itu daftar dipisah koma ("TikTok, Instagram"); string tunggal = satu elemen.
         const p = v.trim().startsWith("[") ? parseJson(v) : { ok: false as const };
-        arr = p.ok ? p.value : [v];
+        arr = p.ok ? p.value : v.split(",");
       }
       if (!Array.isArray(arr)) throw new RowRejected(`bukan_array:${col.pg}`);
       return arr.map((x) => String(x).trim().toLowerCase()).filter((x) => x !== "");
@@ -185,8 +192,23 @@ export function transformColumns(t: TableMap, row: Row, ctx: ConvertCtx): PgRow 
     const value = convertValue(col, row[aw], ctx);
     if (value !== null) out[col.pg] = value;
   }
-  const created = toTimestamp((t.createdAtFrom && row[t.createdAtFrom]) || row.$createdAt, { pg: "created_at", kind: "ts" }, false, ctx);
-  const updated = toTimestamp((t.updatedAtFrom && row[t.updatedAtFrom]) || row.$updatedAt, { pg: "updated_at", kind: "ts" }, false, ctx);
+  // Kolom `createdAt`/`updatedAt` buatan app bisa berisi sampah (non-ISO, epoch, angka): jatuh ke $createdAt/$updatedAt
+  // sistem Appwrite + catatan, tidak menolak seluruh baris (bisa baris uang). Bila $-nya juga rusak, baru ditolak.
+  const stamp = (appKey: string | undefined, sysKey: string, pg: string): string | null => {
+    const col = { pg, kind: "ts" as const };
+    const app = appKey ? row[appKey] : undefined;
+    if (app !== undefined && app !== null && app !== "") {
+      try {
+        return toTimestamp(app, col, false, ctx);
+      } catch (err) {
+        if (!(err instanceof RowRejected)) throw err;
+        ctx.note("createdat_app_tidak_valid_pakai_system");
+      }
+    }
+    return toTimestamp(row[sysKey], col, false, ctx);
+  };
+  const created = stamp(t.createdAtFrom, "$createdAt", "created_at");
+  const updated = stamp(t.updatedAtFrom, "$updatedAt", "updated_at");
   if (created) out.created_at = created;
   if (updated) out.updated_at = updated;
   return out;

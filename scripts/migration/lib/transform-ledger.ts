@@ -7,15 +7,17 @@
  * Wallet legacy yang bersaldo tanpa ledger tidak boleh menciptakan saldo: itu akar selisih M-012.
  *
  * ---------------------------------------------------------------------------
- * TABEL KEPUTUSAN reward legacy (type=release & reference_type=campaign_submission) dan `mature`
+ * TABEL KEPUTUSAN ledger legacy
  * ---------------------------------------------------------------------------
- * Asal-usul di Appwrite (00_BACKEND/functions/{calculate-campaign-reward,mature-pending-balance}):
+ * Asal-usul reward di Appwrite (00_BACKEND/functions/{calculate-campaign-reward,mature-pending-balance}):
  *   - kode lama   : reward langsung ke `balance`, ledger status `matured`.
  *   - kode terlama: reward ke `pendingBalance`, ledger status `completed`; cron 7 hari memindahkan
  *                   ke `balance`, membuat baris `mature` (reference_type=transaction,
  *                   reference_id = id baris release) dan menandai release `matured`.
- * Di skema baru `release` dan `mature` sama-sama berarah +1 pada view, dan tidak ada `pending_balance`
- * yang ditulis siapa pun (mature-pending-balance TIDAK dimigrasi). Maka:
+ * Di skema baru `release`, `refund`, `withdrawal_reversal`, `mature` berarah +1 dan `withdrawal` -1 pada view,
+ * SEMUA status dijumlahkan view, dan tidak ada `pending_balance` yang ditulis siapa pun. Karena itu hanya baris
+ * yang SUDAH menggerakkan uang di sistem lama yang boleh dimuat. Prinsip: ledger target harus menghasilkan
+ * saldo yang sama dengan uang yang benar-benar sudah bergerak; yang meragukan ditolak (bukan dihitung).
  *
  *  #  | baris legacy                                              | keputusan                                         | alasan reject (migration_rejects)
  *  ---+-----------------------------------------------------------+---------------------------------------------------+------------------------------
@@ -25,16 +27,30 @@
  *  L3 | release `completed`/`pending`/`processing` tanpa mature   | TIDAK dimuat, TIDAK ada saldo: reward belum        | reward_pending_belum_matang
  *     |   `completed` (reward legacy yang belum matang)           | matang; butuh keputusan pemilik (aturan paling    |
  *     |                                                           | aman: tidak membuat uang lebih awal)              |
- *  L4 | release `failed`                                          | TIDAK dimuat (dana tidak pernah pindah)           | reward_gagal_tidak_dimigrasi
+ *  L4 | release/campaign_submission `failed`                      | TIDAK dimuat (dana tidak pernah pindah)           | reward_gagal_tidak_dimigrasi
  *  L5 | mature `pending` (sedang berjalan, ambigu)                | TIDAK dimuat                                      | mature_pending_ambigu
- *  L6 | mature `completed` tanpa release di sumber (yatim)        | MUAT (+amount; satu-satunya bukti kredit) + note  | -   (note mature_tanpa_release_dimuat)
+ *  L6 | mature `completed` tanpa release di sumber (yatim),       | MUAT (+amount; satu-satunya bukti kredit) + note  | -   (note mature_tanpa_release_dimuat)
+ *     |   referensi valid                                         |                                                   |
  *  L6b| mature `completed` yang release-nya ada tapi tidak          | TIDAK dimuat (jangan menebak)                     | mature_release_tidak_konsisten
  *     |   menyerapnya (mis. release `failed`)                      |                                                   |
+ *  L6c| mature `completed` TANPA referensi valid (referenceType    | TIDAK dimuat: kemungkinan itu pemindahan dari     | mature_ambigu_tanpa_referensi
+ *     |   transaction/campaign_submission + referenceId) padahal  | release yang sama; memuatnya = kredit ganda       |
+ *     |   user itu punya release reward yang dimuat               |                                                   |
  *  L7 | mature berstatus lain (failed/matured/tak dikenal)        | TIDAK dimuat                                      | mature_status_tidak_dikenal
  *  L8 | pasangan (reference_type, reference_id, type) ganda        | yang terawal ($createdAt,$id) menang; sisanya      | unique_violation:transactions_reference_type_reference_id_type_key
- *     |   (race calculate-campaign-reward)                        | ditolak                                           |
- *  L9 | type lain (payment, fee, release/escrow, refund,           | MUAT apa adanya, status apa adanya (semua status  | -
- *     |   withdrawal, withdrawal_reversal)                        | ikut dijumlahkan, sama dengan view)               |
+ *     |   (race calculate-campaign-reward). Dijalankan SESUDAH    | ditolak. Hanya baris yang lolos konversi/validasi |
+ *     |   konversi/validasi user (lib/transform-plan.ts), supaya  | yang ikut berebut triple; baris yang akan        |
+ *     |   baris sah tidak ikut ter-drop oleh baris yang ditolak.  | ditolak tidak "menang".                           |
+ *  L9a| kredit non-reward (release/escrow, refund,                 | TIDAK dimuat: uang belum bergerak (ledger-dulu    | kredit_belum_selesai
+ *     |   withdrawal_reversal) berstatus failed/pending/          | di fungsi lama, saldo baru menyusul)              |
+ *     |   processing                                              |                                                   |
+ *  L9b| withdrawal `failed` DENGAN withdrawal_reversal selesai     | MUAT keduanya (debit + kredit = net 0)            | -
+ *     |   (completed/matured) untuk referensi yang sama           |                                                   |
+ *  L9c| withdrawal `failed` TANPA reversal selesai                 | TIDAK dimuat: uang tidak pernah keluar, jadi      | withdrawal_gagal_tanpa_reversal
+ *     |                                                           | debit tidak boleh mengurangi saldo                |
+ *  L9d| semua type lain (payment, fee, kredit/withdrawal berstatus | MUAT apa adanya; semua status ikut dijumlahkan    | -
+ *     |   selesai atau pending/processing untuk withdrawal)        | (sama dengan view). Withdrawal pending/processing |
+ *     |                                                           | = debit sudah diambil saat permintaan.            |
  *
  * pending_balance: kolom ini hanya dibaca UI (`pendingPayouts`, migration 0016/0030); ledger/RPC baru tidak
  * pernah menulisnya. Aturan: wallet baru SELALU pending_balance = 0. Reward pending legacy (L3) tidak hilang
@@ -45,7 +61,8 @@
  *   wallet_tanpa_ledger  : saldo/pending legacy > 0 tetapi user tidak punya ledger sama sekali
  *   wallet_selisih_ledger: saldo legacy != Σ ledger termuat
  *   wallet_pending_selisih: pending legacy != Σ reward pending (L3)
- *   wallet_ganda         : lebih dari satu wallet legacy untuk satu user (yang terawal dipakai sebagai pembanding)
+ *   wallet_ganda         : lebih dari satu wallet legacy untuk satu user (yang terawal dipakai sebagai pembanding);
+ *                          detail.field = `user_id` (+`balance`/`pending` bila wallet kedua bersaldo)
  */
 import type { Row } from "./types.ts";
 
@@ -97,7 +114,19 @@ export function byCreatedThenId(a: Row, b: Row): number {
 
 export const REASON_UNIQUE_TX = "unique_violation:transactions_reference_type_reference_id_type_key";
 
-/** Terapkan tabel keputusan L1..L9 pada seluruh baris `transactions` sumber. */
+/**
+ * Kunci L8: (reference_type, reference_id, type) lowercase; null bila ada bagian kosong (NULL tidak bentrok di unique
+ * Postgres). Dipakai lib/transform-plan.ts SETELAH baris lolos konversi/validasi.
+ */
+export function ledgerDedupeKey(r: Row): string | null {
+  const refType = low(r.referenceType);
+  const refId = str(r.referenceId);
+  const type = low(r.type);
+  if (!refType || !refId || !type) return null;
+  return `${refType}\u0000${refId}\u0000${type}`;
+}
+
+/** Terapkan tabel keputusan L1..L7 dan L9 pada seluruh baris `transactions` sumber (L8: lihat ledgerDedupeKey). */
 export function planLedger(rows: Row[]): LedgerPlan {
   const sorted = [...rows].sort(byCreatedThenId);
   const decisions = new Map<string, LedgerDecision>();
@@ -149,6 +178,10 @@ export function planLedger(rows: Row[]): LedgerPlan {
     }
   }
 
+  // User yang punya release reward yang dimuat (L1/L2): bahan L6c.
+  const rewardUsers = new Set<string>();
+  for (const r of rewardRows) if (decisions.get(str(r.$id))?.action === "keep") rewardUsers.add(str(r.userId));
+
   for (const r of sorted) {
     if (low(r.type) !== "mature") continue;
     const id = str(r.$id);
@@ -161,33 +194,42 @@ export function planLedger(rows: Row[]): LedgerPlan {
       // L6: tidak ada release di sumber yang menautnya.
       const refType = low(r.referenceType);
       const refId = str(r.referenceId);
+      const validRef = (refType === "transaction" || refType === "campaign_submission") && refId !== "";
       const hasRelease =
         (refType === "transaction" && releaseIds.has(refId)) ||
         (refType === "campaign_submission" && rewardRows.some((x) => str(x.referenceId) === refId));
-      // Release-nya ada tetapi tidak menyerap mature ini (mis. release `failed`): tidak konsisten, jangan menebak.
-      decisions.set(id, hasRelease ? { action: "drop", reason: "mature_release_tidak_konsisten" } : { action: "keep", note: "mature_tanpa_release_dimuat" });
+      if (!validRef && rewardUsers.has(str(r.userId))) {
+        // L6c: tanpa referensi tidak bisa dipastikan ini bukan pemindahan dari release yang sudah dimuat → kredit ganda.
+        decisions.set(id, { action: "drop", reason: "mature_ambigu_tanpa_referensi" });
+      } else {
+        // Release-nya ada tetapi tidak menyerap mature ini (mis. release `failed`): tidak konsisten, jangan menebak.
+        decisions.set(id, hasRelease ? { action: "drop", reason: "mature_release_tidak_konsisten" } : { action: "keep", note: "mature_tanpa_release_dimuat" });
+      }
     } else {
       decisions.set(id, { action: "drop", reason: "mature_status_tidak_dikenal" }); // L7
     }
   }
 
-  // L9 + L8: sisanya dimuat; pasangan (reference_type, reference_id, type) ganda → yang terawal menang.
-  const seen = new Set<string>();
+  // L9: kredit non-reward yang belum menggerakkan uang, dan withdrawal gagal tanpa pasangan reversal.
+  const doneStatus = (st: string): boolean => st === "completed" || st === "matured";
+  const reversalDone = new Set<string>(); // `${refType}\0${refId}` reversal yang SELESAI
+  for (const r of sorted) {
+    if (low(r.type) === "withdrawal_reversal" && doneStatus(low(r.status))) reversalDone.add(`${low(r.referenceType)}\u0000${str(r.referenceId)}`);
+  }
   for (const r of sorted) {
     const id = str(r.$id);
-    let d = decisions.get(id);
-    if (!d) {
-      d = { action: "keep" };
-      decisions.set(id, d);
-    }
-    if (d.action !== "keep") continue;
-    const refType = low(r.referenceType);
-    const refId = str(r.referenceId);
+    if (decisions.has(id)) continue;
     const type = low(r.type);
-    if (!refType || !refId || !type) continue; // NULL tidak bentrok di unique Postgres
-    const key = `${refType}\u0000${refId}\u0000${type}`;
-    if (seen.has(key)) decisions.set(id, { action: "drop", reason: REASON_UNIQUE_TX });
-    else seen.add(key);
+    const status = low(r.status);
+    const notMoved = status === "failed" || status === "pending" || status === "processing";
+    if ((type === "release" || type === "refund" || type === "withdrawal_reversal") && notMoved) {
+      decisions.set(id, { action: "drop", reason: "kredit_belum_selesai" }); // L9a
+    } else if (type === "withdrawal" && status === "failed") {
+      const paired = reversalDone.has(`${low(r.referenceType)}\u0000${str(r.referenceId)}`);
+      decisions.set(id, paired ? { action: "keep" } : { action: "drop", reason: "withdrawal_gagal_tanpa_reversal" }); // L9b / L9c
+    } else {
+      decisions.set(id, { action: "keep" }); // L9d
+    }
   }
 
   return { decisions, pendingRewardByLegacyUser: pending };
@@ -274,7 +316,10 @@ export function buildWallets(input: BuildWalletsInput): WalletPlan {
   for (const w of ordered) {
     if (!w.userId) continue; // user tak dikenal ditolak oleh konversi baris, bukan di sini
     if (legacyByUser.has(w.userId)) {
-      flags.push({ sourceId: w.id, reason: "wallet_ganda", detail: { field: "user_id" } });
+      // Wallet kedua tidak dimuat, tapi saldonya ikut dibandingkan: wallet ganda yang bersaldo = uang yang tidak
+      // terbawa. Detail hanya memuat NAMA field (tanpa angka).
+      const money = [w.balance !== 0 ? "balance" : "", w.pending !== 0 ? "pending" : ""].filter(Boolean);
+      flags.push({ sourceId: w.id, reason: "wallet_ganda", detail: { field: ["user_id", ...money].join("+") } });
       continue;
     }
     legacyByUser.set(w.userId, w);

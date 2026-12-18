@@ -101,6 +101,10 @@ class Builder implements PromiseLike<{ data: Row[] | null; error: FakeError | nu
     this.filters.push((r) => (r[col] ?? null) === v);
     return this;
   }
+  in(col: string, vals: unknown[]): this {
+    this.filters.push((r) => vals.includes(r[col]));
+    return this;
+  }
   not(col: string, _is: string, v: null): this {
     this.filters.push((r) => (r[col] ?? null) !== v);
     return this;

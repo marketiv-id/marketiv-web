@@ -2,6 +2,8 @@
  * Aturan bisnis transform (logika MURNI): anomali audit A1/A4/A6, gabung brief, backfill kuota, berbagi file.
  * Sumber keputusan: docs/marketiv-supabase-migration-v1/audit/2026-10-25-appwrite-prod.md ("Keputusan anomali").
  */
+import { ADMIN_ALLOWLIST } from "./admin-allowlist.ts";
+import { OLD_URL_RE } from "./storage-url.ts";
 import type { PgRow } from "./transform-convert.ts";
 import type { Row } from "./types.ts";
 
@@ -9,11 +11,11 @@ import type { Row } from "./types.ts";
 // A4 — admin
 // ---------------------------------------------------------------------------
 /**
- * Appwrite userId (ID Auth) admin sah yang dikonfirmasi pemilik (audit 2026-10-25). HANYA ID ini yang
- * menjadi `users.role = 'admin'` + `status = 'active'`. Role admin di data lama untuk akun lain TIDAK
- * disalin (celah #1/#5: role bisa diubah sendiri).
+ * Allowlist (lib/admin-allowlist.ts, satu sumber bersama import-users): HANYA ID ini yang menjadi
+ * `users.role = 'admin'` + `status = 'active'`. Role admin di data lama untuk akun lain TIDAK disalin
+ * (celah #1/#5: role bisa diubah sendiri).
  */
-export const ADMIN_ALLOWLIST: readonly string[] = ["6a8cd8c4002ecd2aac61"];
+export { ADMIN_ALLOWLIST };
 
 export interface RoleInput {
   /** users.userId (ID Auth Appwrite). */
@@ -145,4 +147,73 @@ export function buildFileShares(deliverables: Row[]): Map<string, string> {
     if (source === "storage" && fileId && orderId) out.set(fileId, orderId);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// --refresh setelah copy-storage: jangan membalik kolom yang sudah ditulis ulang
+// ---------------------------------------------------------------------------
+/**
+ * Kolom URL yang ditulis ulang copy-storage (salinan `URL_COLUMNS` di lib/copy-storage-ports.ts; ada uji anti-drift).
+ * Nilai SUMBER di kolom ini berpola URL Appwrite lama.
+ */
+export const REFRESH_URL_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  umkm_profiles: ["logo_url"],
+  creator_profiles: ["avatar_url", "banner_url"],
+  campaigns: ["thumbnail_url"],
+  creator_portfolios: ["thumbnail_url", "portfolio_url"],
+  campaign_assets: ["file_url"],
+  deliverables: ["file_url"],
+  ratecard_deliverable_validations: ["evidence_url_snapshot"],
+  appeals: ["evidence"],
+};
+
+/** Tabel+kolom yang perlu nilai target saat --refresh (URL + user_files + deliverables.file_id). */
+export function refreshProtectedColumns(table: string): string[] {
+  const cols = [...(REFRESH_URL_COLUMNS[table] ?? [])];
+  if (table === "user_files") cols.push("storage_file_id", "bucket_id");
+  if (table === "deliverables") cols.push("file_id");
+  return cols;
+}
+
+const isOldUrl = (v: unknown): boolean => typeof v === "string" && OLD_URL_RE.test(v);
+
+/**
+ * Aturan --refresh: JANGAN menimpa kolom yang sudah dipetakan copy-storage dengan nilai pola lama dari sumber.
+ *   - kolom URL        : target sekarang BUKAN pola lama dan sumber berpola lama → pertahankan target
+ *   - user_files       : target `storage_file_id` bentuk path baru (ada "/") dan sumber ID lama (tanpa "/") →
+ *                        pertahankan storage_file_id DAN bucket_id target
+ *   - deliverables.file_id: target menunjuk baris user_files yang ada, sumber tidak → pertahankan target
+ * Mengubah `row` di tempat; mengembalikan jumlah sel yang dipertahankan. `knownFileIds` = id user_files di target.
+ */
+export function protectRefreshRow(table: string, row: PgRow, current: Record<string, unknown> | undefined, knownFileIds: ReadonlySet<string>): number {
+  if (!current) return 0;
+  let kept = 0;
+  for (const col of REFRESH_URL_COLUMNS[table] ?? []) {
+    const cur = current[col];
+    if (typeof cur === "string" && cur !== "" && !isOldUrl(cur) && isOldUrl(row[col])) {
+      row[col] = cur;
+      kept++;
+    }
+  }
+  if (table === "user_files") {
+    const cur = current.storage_file_id;
+    const src = row.storage_file_id;
+    if (typeof cur === "string" && cur.includes("/") && typeof src === "string" && !src.includes("/")) {
+      row.storage_file_id = cur;
+      kept++;
+      if (typeof current.bucket_id === "string") {
+        row.bucket_id = current.bucket_id;
+        kept++;
+      }
+    }
+  }
+  if (table === "deliverables") {
+    const cur = current.file_id;
+    const src = row.file_id;
+    if (typeof cur === "string" && knownFileIds.has(cur) && typeof src === "string" && !knownFileIds.has(src)) {
+      row.file_id = cur;
+      kept++;
+    }
+  }
+  return kept;
 }

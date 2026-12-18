@@ -540,6 +540,29 @@ export function buildFixture(opts: FixtureOptions = {}): FixtureData {
     // M-012: wallet bersaldo tanpa ledger → tidak boleh menciptakan saldo.
     legacyBalanceOverride.set(A.umkm3, { balance: 12345 });
     expectReject("wallets", "wallet_umkm3", "wallet_tanpa_ledger");
+
+    // Review R1 (S3): kredit/refund yang BELUM menggerakkan uang tidak boleh ikut dijumlahkan (view menjumlah semua status).
+    bad("transactions", { ...sys(txId("anom_refund_failed"), A.umkm2), userId: A.umkm2, amount: 500, type: "refund", referenceId: "escrow_probe_refund", referenceType: "escrow", status: "failed" }, "kredit_belum_selesai");
+    bad("transactions", { ...sys(txId("anom_release_pending"), A.creator2), userId: A.creator2, amount: 900, type: "release", referenceId: "escrow_probe_rel", referenceType: "escrow", status: "pending" }, "kredit_belum_selesai");
+    // withdrawal failed TANPA reversal: uang tidak pernah keluar → debit tidak dimuat (baris withdrawals-nya tetap termuat)
+    withdrawal("wd_fail_norev", A.creator2, 4000, "failed");
+    bad("transactions", { ...sys(txId("anom_wd_fail_norev"), A.creator2), userId: A.creator2, amount: 4000, type: "withdrawal", referenceId: "wd_fail_norev", referenceType: "withdrawal", status: "failed" }, "withdrawal_gagal_tanpa_reversal");
+    // C5: mature completed TANPA referensi padahal creator1 punya release matured → kredit ganda bila dimuat
+    bad("transactions", { ...sys(txId("anom_mature_noref"), A.creator1), userId: A.creator1, amount: 10000, type: "mature", status: "completed" }, "mature_ambigu_tanpa_referensi");
+    // C11 (R2): baris terawal ditolak (user tak dikenal) tidak boleh "memenangkan" triple; baris sah milik user lain tetap dimuat
+    bad("transactions", { ...sys(txId("anom_c11_ghost"), "aw_tidak_ada"), userId: "aw_tidak_ada", amount: 1234, type: "payment", referenceId: "order_c11", referenceType: "order", status: "completed" }, "user_tidak_dikenal:user_id");
+    tx("anom_c11_valid", A.umkm1, "payment", 1234, "order", "order_c11", "completed");
+    // R4a: createdAt buatan app rusak (teks / epoch angka) → jatuh ke $createdAt sistem + catatan, baris tetap termuat
+    add("notifications", { ...sys("ntf_badstamp", A.creator1), userId: A.creator1, title: "x", message: "x", type: "system", isRead: false, createdAt: "kemarin" });
+    add("ai_requests", { ...sys("ai_badstamp"), userId: A.umkm1, feature: "brief", prompt: "x", response: "{}", createdAt: 1788000000 });
+    expectNote("notifications", "createdat_app_tidak_valid_pakai_system");
+    expectNote("ai_requests", "createdat_app_tidak_valid_pakai_system");
+    // R4b: admin pemroses tak dikenal pada penarikan (kolom nullable) → null + catatan, baris uang TIDAK ditolak
+    add("withdrawals", { ...sys("wd_unk_admin"), userId: A.creator2, amount: 3000, payoutMethod: "bank", providerName: "Bank Uji", accountNumber: "0000000000", accountName: "Rekening Uji", status: "succeeded", processed_by: "aw_tidak_ada", requester_role: "creator", source_origin: "creator", kyc_status: "verified" });
+    tx("wd_unk_admin", A.creator2, "withdrawal", 3000, "withdrawal", "wd_unk_admin", "completed");
+    expectNote("withdrawals", "user_nullable_tak_dikenal");
+    // R4c: platforms berupa string "a, b" dipecah koma
+    add("campaigns", { ...sys("camp_csv"), umkmId: A.umkm2, title: "CSV", category: "x", type: "ugc", platforms: "TikTok, Instagram", budget: 0, rewardPer1000Views: 0, status: "draft", claimLimit: 0 });
   }
 
   // wallet legacy untuk tiap akun yang punya baris users (saldo = Σ ledger; anomali menimpa sebagian)
@@ -553,7 +576,8 @@ export function buildFixture(opts: FixtureOptions = {}): FixtureData {
   if (anomalies) {
     // dibuat SETELAH wallet reguler (urutan $createdAt menentukan mana yang "ganda")
     bad("wallets", { ...sys("wallet_ghost"), userId: "aw_tidak_ada", balance: 0, pendingBalance: 0 }, "user_tidak_dikenal:user_id");
-    bad("wallets", { ...sys("wallet_creator1_dobel"), userId: A.creator1, balance: 0, pendingBalance: 0 }, "wallet_ganda");
+    // wallet kedua bersaldo ikut dibandingkan (detail.field = user_id+balance, tanpa angka)
+    bad("wallets", { ...sys("wallet_creator1_dobel"), userId: A.creator1, balance: 100, pendingBalance: 0 }, "wallet_ganda");
   }
 
   // --- catatan & hitungan yang diharapkan ------------------------------------------------------------------

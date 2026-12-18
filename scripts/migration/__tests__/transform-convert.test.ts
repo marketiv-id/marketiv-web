@@ -90,6 +90,7 @@ test("array platform: array / string JSON / string tunggal, di-lowercase", () =>
   assert.deepEqual(convertValue(col("text_array"), ["TikTok", " instagram "], ctx()), ["tiktok", "instagram"]);
   assert.deepEqual(convertValue(col("text_array"), '["YouTube"]', ctx()), ["youtube"]);
   assert.deepEqual(convertValue(col("text_array"), "TikTok", ctx()), ["tiktok"]);
+  assert.deepEqual(convertValue(col("text_array"), "TikTok, Instagram ,youtube,", ctx()), ["tiktok", "instagram", "youtube"]); // "a,b" dipecah koma
   assert.equal(rejectReason(() => convertValue(col("text_array", "platforms"), { a: 1 }, ctx())), "bukan_array:platforms");
 });
 

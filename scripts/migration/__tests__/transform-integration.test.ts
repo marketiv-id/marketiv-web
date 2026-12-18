@@ -232,7 +232,7 @@ test("fixture anomali: reject PERSIS = expected.json (berkas + migration_rejects
     const bal = async (key: string) => Number((await q<{ b: string }>(p, "select balance::text b from public.wallets where user_id = $1", [p.map.get(p.data.authIds[key])!]))[0].b);
     assert.equal(await bal("umkm3"), 0);
     assert.equal(await bal("googlecreator"), 0);
-    assert.equal(await bal("creator2"), 5000 + 3000);
+    assert.equal(await bal("creator2"), 5000 + 3000 - 3000); // + reward lama (mature digabung) − penarikan sukses (admin pemroses tak dikenal tetap termuat); refund/release pending dan withdrawal gagal tanpa reversal tidak terhitung
     assert.equal(await bal("creator1"), 58000); // reward ganda ditolak; saldo legacy 68000 ditandai selisih
     // tabel yang ditolak sebagian tetap termuat sisanya
     const counts = await rowCounts(p);
@@ -414,6 +414,62 @@ test("tautan conversations.offer_id yang gagal (offer tidak ada) ditolak per tau
     assert.equal(row[0].offer_id, null);
     assert.ok(readRejectFiles(p.runDir).some((x) => x.table === "conversations" && x.id === "conv_bad_offer" && x.reason === "fk_violation:conversations_offer_id_fkey"));
     assert.equal((await q<{ offer_id: string }>(p, "select offer_id from public.conversations where id = 'conv_2'"))[0].offer_id, "offer_2");
+  } finally {
+    await p.cleanup();
+  }
+});
+
+test("S2: load → UPDATE ala copy-storage → --refresh: URL/path hasil copy-storage bertahan; kolom lain tetap di-refresh", opts, async () => {
+  const p = await prepare(template, "s2");
+  try {
+    assert.equal(load(p).status, 0);
+    const NEW_LOGO = "https://x.supabase.co/storage/v1/object/public/logos/u/file_logo_1.png";
+    const NEW_PATH = "00000000-0000-4000-8000-000000000001/file_deliv_1.png";
+    const NEW_DELIV = "https://app.example.test/api/files/ufile_1/url?redirect=1";
+    await q(p, "update public.umkm_profiles set logo_url = $1 where logo_url is not null", [NEW_LOGO]);
+    await q(p, "update public.user_files set storage_file_id = $1, bucket_id = 'deliverables' where id = 'ufile_1'", [NEW_PATH]);
+    await q(p, "update public.deliverables set file_url = $1 where id = 'deliv_2'", [NEW_DELIV]);
+    await q(p, "update public.campaigns set title = 'DIUBAH', thumbnail_url = $1 where id = 'camp_1'", ["https://x.supabase.co/storage/v1/object/public/campaign-assets/u/file_thumb_1.png"]);
+    const r = load(p, ["--refresh"]);
+    assert.equal(r.status, 0, r.stderr.slice(-1500));
+    assert.equal((await q<{ v: string }>(p, "select logo_url v from public.umkm_profiles where logo_url is not null"))[0].v, NEW_LOGO);
+    const uf = await q<{ s: string; b: string }>(p, "select storage_file_id s, bucket_id b from public.user_files where id = 'ufile_1'");
+    assert.deepEqual([uf[0].s, uf[0].b], [NEW_PATH, "deliverables"]);
+    assert.equal((await q<{ v: string }>(p, "select file_url v from public.deliverables where id = 'deliv_2'"))[0].v, NEW_DELIV);
+    assert.match((await q<{ v: string }>(p, "select thumbnail_url v from public.campaigns where id = 'camp_1'"))[0].v, /supabase\.co/);
+    // kolom lain tetap di-refresh dari sumber; user_files lain yang tidak dipetakan kembali ke sumber
+    assert.equal((await q<{ t: string }>(p, "select title t from public.campaigns where id = 'camp_1'"))[0].t, "Promo bakso");
+    const rep = lastReport(p);
+    assert.ok((rep.tables.umkm_profiles.notes.refresh_url_dipertahankan ?? 0) >= 1);
+    assert.equal(rep.tables.user_files.notes.refresh_url_dipertahankan, 2);
+    assert.ok((rep.tables.deliverables.notes.refresh_url_dipertahankan ?? 0) >= 1);
+    // refresh kedua identik
+    const sums = await tableChecksums(p.dbUrl, ALL_CHECK);
+    assert.equal(load(p, ["--refresh"]).status, 0);
+    assert.deepEqual(await tableChecksums(p.dbUrl, ALL_CHECK), sums);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+test("review R1: probe ledger lewat DB — refund failed tidak menambah saldo, withdrawal failed tanpa reversal tidak mengurangi, C11 baris sah dimuat, platforms CSV dipecah, wallet_ganda bersaldo", opts, async () => {
+  const p = await prepare(template, "probe", { anomalies: true });
+  try {
+    load(p);
+    const bal = async (key: string) => Number((await q<{ b: string }>(p, "select balance::text b from public.wallets where user_id = $1", [p.map.get(p.data.authIds[key])!]))[0]?.b ?? "NaN");
+    assert.equal(await bal("umkm2"), 80000, "refund failed 500 tidak menambah saldo");
+    assert.equal((await q(p, "select 1 from public.transactions where reference_id in ('escrow_probe_refund','escrow_probe_rel','wd_fail_norev')")).length, 0);
+    assert.equal((await q(p, "select 1 from public.withdrawals where id = 'wd_fail_norev'")).length, 1, "baris withdrawals-nya tetap termuat");
+    assert.equal((await q<{ u: string }>(p, "select user_id::text u from public.transactions where reference_id = 'order_c11'")).map((x) => x.u).join(), p.map.get(p.data.authIds.umkm1));
+    assert.equal(await bal("creator1"), 58000, "mature tanpa referensi tidak mengkredit ganda");
+    assert.deepEqual((await q<{ p: string[] }>(p, "select platforms p from public.campaigns where id = 'camp_csv'"))[0].p, ["tiktok", "instagram"]);
+    assert.equal((await q<{ x: string | null }>(p, "select processed_by::text x from public.withdrawals where id = 'wd_unk_admin'"))[0].x, null);
+    assert.equal((await q<{ s: string }>(p, "select status s from public.withdrawals where id = 'wd_unk_admin'"))[0].s, "succeeded");
+    const ganda = await q<{ detail: { field: string } }>(p, "select detail from public.migration_rejects where reason = 'wallet_ganda'");
+    assert.deepEqual(ganda.map((g) => g.detail), [{ field: "user_id+balance" }]);
+    // created_at pengganti: jatuh ke $createdAt sistem
+    const n = await q<{ c: string }>(p, "select to_char(created_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') c from public.notifications where id = 'ntf_badstamp'");
+    assert.equal(n[0].c, p.data.tables.notifications.find((x) => x.$id === "ntf_badstamp")!.$createdAt);
   } finally {
     await p.cleanup();
   }

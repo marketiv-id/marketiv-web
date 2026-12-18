@@ -44,6 +44,8 @@ export interface ColumnMap {
   /** Nama kolom Postgres. */
   pg: string;
   kind: ColumnKind;
+  /** Kolom user yang NULLABLE di skema: ID tak dikenal → null + catatan (bukan menolak baris). */
+  nullable?: boolean;
 }
 
 export interface TableMap {
@@ -521,7 +523,8 @@ export const TABLES: TableMap[] = [
       status: c("status", "text"),
       processing_at: c("processing_at", "ts"),
       processedAt: c("processed_at", "ts"),
-      processed_by: c("processed_by", "user"),
+      // nullable di skema: admin pemroses tak dikenal tidak boleh membuang baris uang (catatan user_nullable_tak_dikenal)
+      processed_by: { pg: "processed_by", kind: "user", nullable: true },
       transfer_reference: c("transfer_reference", "text"),
       admin_note: c("admin_note", "text"),
       failure_reason: c("failure_reason", "text"),

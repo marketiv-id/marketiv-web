@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ADMIN_ALLOWLIST as SHARED_ALLOWLIST } from "../lib/admin-allowlist.ts";
+import { ADMIN_ALLOWLIST as IMPORT_USERS_ALLOWLIST } from "../lib/import-users-logic.ts";
+import { URL_COLUMNS } from "../lib/copy-storage-ports.ts";
 import {
   ADMIN_ALLOWLIST,
+  REFRESH_URL_COLUMNS,
+  protectRefreshRow,
+  refreshProtectedColumns,
   applyA1,
   buildFileShares,
   buildUsageRows,
@@ -101,4 +107,53 @@ test("shared_with_order_id: deliverable storage → file; terakhir menang; exter
     { $id: "d5", $createdAt: "2026-09-03T00:00:00Z", source: "storage", fileId: "f5", orderId: "o5" },
   ]);
   assert.deepEqual([...shares].sort(), [["f1", "o2"], ["f5", "o5"]]);
+});
+
+test("R6: allowlist admin satu sumber (lib/admin-allowlist.ts) dipakai transform-rules DAN import-users-logic", () => {
+  assert.equal(ADMIN_ALLOWLIST, SHARED_ALLOWLIST);
+  assert.equal(IMPORT_USERS_ALLOWLIST, SHARED_ALLOWLIST);
+  assert.deepEqual([...SHARED_ALLOWLIST], ["6a8cd8c4002ecd2aac61"]);
+});
+
+test("S2: daftar kolom URL yang dilindungi saat --refresh = URL_COLUMNS copy-storage (anti-drift)", () => {
+  const mine = Object.entries(REFRESH_URL_COLUMNS).flatMap(([t, cols]) => cols.map((c) => `${t}.${c}`)).sort();
+  const theirs = URL_COLUMNS.map((u) => `${u.table}.${u.column}`).sort();
+  assert.deepEqual(mine, theirs);
+  assert.deepEqual(refreshProtectedColumns("user_files"), ["storage_file_id", "bucket_id"]);
+  assert.deepEqual(refreshProtectedColumns("deliverables"), ["file_url", "file_id"]);
+  assert.deepEqual(refreshProtectedColumns("orders"), []);
+});
+
+const OLD = "https://sgp.cloud.appwrite.io/v1/storage/buckets/logos/files/f1/view?project=p";
+const NEW = "https://x.supabase.co/storage/v1/object/public/logos/u/f1.png";
+
+test("S2: --refresh mempertahankan URL hasil copy-storage bila sumber berpola lama; selain itu nilai sumber dipakai", () => {
+  const row = { id: "p1", logo_url: OLD, business_name: "Baru" };
+  assert.equal(protectRefreshRow("umkm_profiles", row, { logo_url: NEW }, new Set()), 1);
+  assert.equal(row.logo_url, NEW);
+  assert.equal(row.business_name, "Baru");
+  // target masih pola lama → boleh ditimpa dengan sumber
+  const same = { id: "p1", logo_url: OLD };
+  assert.equal(protectRefreshRow("umkm_profiles", same, { logo_url: OLD }, new Set()), 0);
+  // sumber bukan pola lama (mis. URL eksternal sah) → sumber menang
+  const ext = { id: "p1", logo_url: "https://example.test/logo.png" };
+  assert.equal(protectRefreshRow("umkm_profiles", ext, { logo_url: NEW }, new Set()), 0);
+  assert.equal(ext.logo_url, "https://example.test/logo.png");
+  // target kosong / baris belum ada
+  assert.equal(protectRefreshRow("umkm_profiles", { id: "p1", logo_url: OLD }, { logo_url: null }, new Set()), 0);
+  assert.equal(protectRefreshRow("umkm_profiles", { id: "p1", logo_url: OLD }, undefined, new Set()), 0);
+});
+
+test("S2: user_files storage_file_id+bucket_id dan deliverables.file_id dipertahankan bila sudah dipetakan", () => {
+  const uf = { id: "uf1", storage_file_id: "file_old", bucket_id: "campaign-assets" };
+  assert.equal(protectRefreshRow("user_files", uf, { storage_file_id: "uuid/file_old.png", bucket_id: "user-files" }, new Set()), 2);
+  assert.deepEqual(uf, { id: "uf1", storage_file_id: "uuid/file_old.png", bucket_id: "user-files" });
+  const notYet = { id: "uf2", storage_file_id: "file_old", bucket_id: "user-files" };
+  assert.equal(protectRefreshRow("user_files", notYet, { storage_file_id: "file_old", bucket_id: "user-files" }, new Set()), 0);
+  // deliverables.file_id: target menunjuk user_files yang ada, sumber (ID storage lama) tidak
+  const d = { id: "d1", file_id: "file_old", file_url: OLD };
+  assert.equal(protectRefreshRow("deliverables", d, { file_id: "ufile_9", file_url: NEW }, new Set(["ufile_9"])), 2);
+  assert.deepEqual(d, { id: "d1", file_id: "ufile_9", file_url: NEW });
+  const d2 = { id: "d2", file_id: "ufile_1" };
+  assert.equal(protectRefreshRow("deliverables", d2, { file_id: "ufile_9" }, new Set(["ufile_9", "ufile_1"])), 0);
 });

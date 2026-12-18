@@ -21,7 +21,7 @@ import type { RunDir } from "./run-dir.ts";
 import { byCreatedThenId, buildWallets, computeLedgerTotals, planLedger, type LegacyWallet } from "./transform-ledger.ts";
 import { planTable, type PlanCtx, type TablePlan } from "./transform-plan.ts";
 import { makeReject, unallowedRejects, type AllowRule } from "./transform-reject.ts";
-import { buildFileShares, buildUsageRows } from "./transform-rules.ts";
+import { buildFileShares, buildUsageRows, protectRefreshRow, refreshProtectedColumns } from "./transform-rules.ts";
 import { assertSchemaReady, isRowLevelError, type TargetDb } from "./transform-target.ts";
 import type { RejectRecord, Row, RunKind, StepState } from "./types.ts";
 
@@ -294,6 +294,24 @@ export async function runTransformLoad(o: TransformOptions): Promise<TransformRe
     if (o.dryRun) {
       s.planned = plan.rows.length;
     } else {
+      if (o.refresh) {
+        // Setelah copy-storage kolom URL/path sudah ditulis ulang: jangan dibalik ke nilai lama dari sumber.
+        const cols = refreshProtectedColumns(t.pg);
+        if (cols.length > 0) {
+          let kept = 0;
+          for (let i = 0; i < plan.rows.length; i += o.batchSize) {
+            const chunk = plan.rows.slice(i, i + o.batchSize);
+            const current = await db.readCurrent(t.pg, chunk.map((r) => String(r.id)), cols);
+            let known = new Set<string>();
+            if (t.pg === "deliverables") {
+              const ids = chunk.flatMap((r) => [r.file_id, current.get(String(r.id))?.file_id]).filter((x): x is string => typeof x === "string");
+              known = await db.existingIds("user_files", [...new Set(ids)]);
+            }
+            for (const r of chunk) kept += protectRefreshRow(t.pg, r, current.get(String(r.id)), known);
+          }
+          if (kept > 0) bump(s, "refresh_url_dipertahankan", kept);
+        }
+      }
       const out = await db.insert({ table: t.pg, rows: plan.rows, conflict: "id", refresh: o.refresh, batchSize: o.batchSize });
       s.loaded = out.inserted;
       s.existing = out.existing;
