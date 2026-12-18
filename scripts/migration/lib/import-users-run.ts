@@ -35,6 +35,8 @@ const STATE_EVERY = 25;
 export interface ImportUsersDeps {
   port: AuthAdminPort;
   store: LegacyMapStore;
+  /** Jumlah akun di auth.users (wajib bila `requireEmpty`). */
+  countAuthUsers?: () => Promise<number>;
 }
 
 export interface ImportUsersOptions {
@@ -47,6 +49,12 @@ export interface ImportUsersOptions {
   /** ID Auth lama yang diproses (filter). */
   only?: string[];
   limit?: number;
+  /**
+   * Tolak (PrereqError, exit 5) bila target tidak kosong: auth.users DAN legacy_user_map harus 0. Dilewati oleh
+   * --dry-run dan --resume. Pada target "prod", --resume hanya melewati pengecekan bila ada state resume yang cocok
+   * (run-dir baru dengan --resume tetap dicek). Pemanggil CLI hanya mengaktifkannya untuk prod; target lain mengabaikan flag.
+   */
+  requireEmpty?: boolean;
   /** Log ke stderr (matikan di uji). */
   echo?: boolean;
 }
@@ -102,6 +110,15 @@ export async function runImportUsers(deps: ImportUsersDeps, opts: ImportUsersOpt
   }
   const rejectsFile = run.p("rejects", "import-users.jsonl");
   if (!opts.dryRun && !resumable) fs.rmSync(rejectsFile, { force: true });
+
+  if (opts.requireEmpty && !opts.dryRun && (!opts.resume || (opts.target === "prod" && !resumable))) {
+    if (!deps.countAuthUsers) throw new PrereqError("--require-empty butuh pengecekan auth.users (countAuthUsers tidak tersedia)");
+    const authUsers = await deps.countAuthUsers();
+    const mapRows = await deps.store.countAll();
+    if (authUsers > 0 || mapRows > 0) {
+      throw new PrereqError(`--require-empty: target tidak kosong (auth.users=${authUsers}, legacy_user_map=${mapRows})`);
+    }
+  }
 
   const startedAt = new Date().toISOString();
   const saveState = (patch: Partial<StepState>): void => {

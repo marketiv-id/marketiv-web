@@ -283,7 +283,10 @@ test("CLI export-appwrite: exit code kontrak tanpa menyentuh jaringan", () => {
   const env = { PATH: process.env.PATH ?? "", MIGRATION_DATA_ROOT: tmp };
   const run = (...args: string[]) => spawnSync(process.execPath, ["export-appwrite.ts", ...args], { cwd, env, encoding: "utf8" });
   try {
+    // prod diterima parser; tanpa env APPWRITE_* berhenti di requireEnv (exit 2, tanpa jaringan). Sumber staging ke run prod = exit 3.
     assert.equal(run("--target", "prod").status, EXIT.USAGE);
+    assert.equal(run("--target", "prod", "--appwrite", "staging", "--run-dir", path.join(tmp, "rp")).status, EXIT.GUARD);
+    assert.equal(run("--target", "production").status, EXIT.USAGE);
     assert.equal(run("--target", "staging", "--nope").status, EXIT.USAGE);
     assert.equal(run("--target", "staging", "--appwrite", "lain", "--run-dir", path.join(tmp, "r1")).status, EXIT.USAGE);
     assert.equal(run("--target", "staging", "--limit", "3", "--run-dir", path.join(tmp, "r2")).status, EXIT.USAGE);

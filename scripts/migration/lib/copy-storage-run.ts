@@ -36,6 +36,11 @@ export interface CopyStorageOptions {
   only?: string[];
   limit?: number;
   concurrency: number;
+  /**
+   * Tolak (PrereqError, exit 5) bila storage tujuan tidak kosong; hanya relevan bila fase upload jalan. Dilewati oleh
+   * --dry-run dan --resume. Pada target "prod", --resume hanya melewatinya bila ada state copy-storage sebelumnya.
+   */
+  requireEmpty?: boolean;
   /** Alasan reject yang diterima (tidak menyebabkan exit 1). */
   allowReject: string[];
   supabaseUrl?: string;
@@ -74,6 +79,15 @@ export async function runCopyStorage(deps: { db: DbPort; storage: StoragePort },
   const doUpload = opts.phase === "upload" || opts.phase === "all";
   const doRewrite = opts.phase === "rewrite" || opts.phase === "all";
   log({ event: "start", reason: `phase=${opts.phase} dryRun=${opts.dryRun} resume=${opts.resume} target=${opts.target}` });
+  // Pengecekan kosong HARUS sebelum updateStep (yang menulis state): tanpa itu "ada state" selalu benar.
+  if (opts.requireEmpty && doUpload && !opts.dryRun) {
+    const hasPriorState = opts.resume && readJson<unknown>(run.p("state", "copy-storage.json")) !== null;
+    if (!opts.resume || (opts.target === "prod" && !hasPriorState)) {
+      if (!deps.storage.countObjects) throw new PrereqError("--require-empty: port storage tidak punya pengecekan kosong");
+      const n = await deps.storage.countObjects();
+      if (n > 0) throw new PrereqError("--require-empty: storage tujuan tidak kosong (ada objek di bucket)");
+    }
+  }
   if (!opts.dryRun) updateStep(run, init, "copy-storage", { status: "running", startedAt: new Date().toISOString(), finishedAt: undefined, exitCode: undefined });
 
   try {

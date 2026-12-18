@@ -1,10 +1,10 @@
 /**
- * transform-load — muat hasil export Appwrite (run-dir/export) ke Supabase local/staging (tahap "transform-load").
+ * transform-load — muat hasil export Appwrite (run-dir/export) ke Supabase local/staging/prod (tahap "transform-load").
  * Menggantikan loader Fase 2 `load-staging.ts`. Logika di lib/transform-*.ts.
  *
  * Prasyarat: export-appwrite (export/manifest.json + tables/*.jsonl) dan import-users (public.legacy_user_map terisi).
  *
- * Flag bersama (lib/cli.ts): --target local|staging, --run-dir|--run-id, --dry-run, --confirm-ref (staging),
+ * Flag bersama (lib/cli.ts): --target local|staging|prod, --run-dir|--run-id, --dry-run, --confirm-ref (staging/prod),
  *   --only <tabel|tahapN,...>, --batch-size, --resume, --limit, --require-empty.
  * Flag tambahan:
  *   --kind rehearsal1|rehearsal2|synthetic|cutover|test   jenis run (default: dari run-id, lalu rehearsal1)
@@ -14,7 +14,11 @@
  *   --allow-reject <tabel:alasan,...>   reject yang dimaklumi (`tabel:*` = semua alasan tabel itu; alasan boleh
  *                                  awalan sebelum ":"). Reject lain = exit 1.
  *
- * Jalur tulis: SUPABASE_STAGING_DB_URL ada → Postgres langsung (satu transaksi per tahap; guard assertDbUrl).
+ * --target prod (lib/guard.ts): env SUPABASE_PROD_URL/SUPABASE_PROD_SERVICE_ROLE_KEY (+ SUPABASE_PROD_DB_URL opsional);
+ *   --confirm-ref = ref prod terkunci dan --require-empty WAJIB (kecuali --dry-run); pengecekan kosong mencakup semua tabel data
+ *   dan tidak dilewati oleh --resume tanpa state; --allow-reject dengan wildcard (*) ditolak.
+ *
+ * Jalur tulis: SUPABASE_STAGING_DB_URL (prod: SUPABASE_PROD_DB_URL) ada → Postgres langsung (satu transaksi per tahap; guard assertDbUrl).
  *   Tidak ada → REST (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY), fungsional penuh tanpa transaksi per tahap.
  *
  * Keluaran: <run-dir>/reports/transform-load-<ISO>.json, <run-dir>/rejects/<tabel>.jsonl, public.migration_rejects,
@@ -28,6 +32,7 @@
  */
 import { parseCli } from "./lib/cli.ts";
 import { runMain, UsageError } from "./lib/exit.ts";
+import { assertNoWildcardAllowReject, assertProdWriteFlags } from "./lib/guard.ts";
 import { openExportRun } from "./lib/export-common.ts";
 import { createSupabase } from "./lib/supabase.ts";
 import { parseAllowReject, type AllowRule } from "./lib/transform-reject.ts";
@@ -40,6 +45,8 @@ await runMain(async () => {
     refresh: { type: "boolean", default: false },
     "allow-reject": { type: "string" },
   });
+  assertProdWriteFlags(common, "transform-load");
+  assertNoWildcardAllowReject(common.target, typeof raw["allow-reject"] === "string" ? raw["allow-reject"] : undefined);
   let allowReject: AllowRule[];
   try {
     allowReject = parseAllowReject(typeof raw["allow-reject"] === "string" ? raw["allow-reject"] : undefined);

@@ -22,6 +22,11 @@ export interface StoragePort {
   head(bucket: string, objectPath: string): Promise<{ size: number } | null>;
   /** Upload tanpa menimpa (upsert:false). `exists` = objek sudah ada (balapan), pemanggil HEAD ulang. */
   upload(bucket: string, objectPath: string, bytes: Buffer, mime: string): Promise<"created" | "exists">;
+  /**
+   * Untuk --require-empty (wajib pada --target prod): jumlah objek/folder tingkat atas di SEMUA bucket.
+   * Hasil > 0 = storage tidak kosong (nilai bukan total; supabase-js hanya membaca 1 entri per bucket).
+   */
+  countObjects?(): Promise<number>;
 }
 
 interface StorageErrLike {
@@ -57,6 +62,18 @@ export class SupabaseStoragePort implements StoragePort {
     if (!error) return "created";
     if (isConflict(error as StorageErrLike)) return "exists";
     throw new StorageCallError("upload", (error as StorageErrLike).status);
+  }
+
+  async countObjects(): Promise<number> {
+    const { data: buckets, error } = await this.admin.storage.listBuckets();
+    if (error) throw new StorageCallError("listBuckets", (error as StorageErrLike).status);
+    let n = 0;
+    for (const b of buckets) {
+      const { data, error: e } = await this.admin.storage.from(b.id).list("", { limit: 1 });
+      if (e) throw new StorageCallError("list", (e as StorageErrLike).status);
+      n += data.length;
+    }
+    return n;
   }
 }
 
@@ -119,6 +136,11 @@ export class PgStoragePort implements StoragePort {
       [bucket, objectPath, owner, JSON.stringify({ size: bytes.length, mimetype: mime, cacheControl: "max-age=3600" })],
     );
     return "created";
+  }
+
+  async countObjects(): Promise<number> {
+    const r = await this.pg.query("select count(*)::int as n from storage.objects");
+    return Number(r.rows[0]?.n ?? 0);
   }
 }
 

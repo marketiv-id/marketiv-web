@@ -301,9 +301,10 @@ test("CLI: local + pg (PgStoragePort) end-to-end, exit code, tanpa kebocoran URL
   });
 });
 
-test("CLI: flag salah / prod / staging tanpa ref terpin => exit 2 atau 3", opts, () => {
+test("CLI: flag salah => exit 2; prod dengan env lokal tercampur / staging tanpa ref terpin => exit 3", opts, () => {
   const env = { SUPABASE_STAGING_DB_URL: DB_URL as string, SUPABASE_URL: "http://127.0.0.1:54321" };
-  assert.equal(cli(["--target", "prod", "--run-dir", "/tmp/x"], env).code, EXIT.USAGE);
+  assert.equal(cli(["--target", "production", "--run-dir", "/tmp/x"], env).code, EXIT.USAGE);
+  assert.equal(cli(["--target", "prod", "--run-dir", "/tmp/x"], env).code, EXIT.GUARD); // env lokal (SUPABASE_URL/DB) tercampur di prod
   assert.equal(cli(["--target", "local", "--phase", "ngawur", "--run-dir", "/tmp/x"], env).code, EXIT.USAGE);
   assert.equal(cli(["--target", "local", "--storage", "pg", "--bogus"], env).code, EXIT.USAGE);
   // staging: ref terpin tak ada => guard (3), tanpa koneksi apa pun.

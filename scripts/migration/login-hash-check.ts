@@ -13,6 +13,7 @@ import { createClient } from "@supabase/supabase-js";
 import crypto from "node:crypto";
 
 import { parseCli } from "./lib/cli.ts";
+import { denyProd } from "./lib/guard.ts";
 import { requireEnv } from "./lib/env.ts";
 import { EXIT, runMain } from "./lib/exit.ts";
 import { createSupabase } from "./lib/supabase.ts";
@@ -20,6 +21,7 @@ import { argon2idPhc } from "./lib/transform-fixture.ts";
 
 await runMain(async () => {
   const { common } = parseCli(process.argv.slice(2));
+  denyProd(common.target, "login-hash-check"); // membuat akun uji: tidak pernah boleh menyentuh prod
   const sb = createSupabase({ target: common.target, confirmRef: common.confirmRef });
   const env = requireEnv("SUPABASE_ANON_KEY");
   const opts = { auth: { persistSession: false, autoRefreshToken: false } };

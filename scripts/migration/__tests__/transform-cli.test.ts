@@ -25,12 +25,14 @@ test("load-staging.ts: shim — hanya pesan 'dipindah' dan exit 2", () => {
   assert.equal(r.stdout, "");
 });
 
-test("transform-load: flag tak dikenal / --target prod / tanpa --target / --allow-reject salah format → exit 2", () => {
+test("transform-load: flag tak dikenal / tanpa --target / --allow-reject salah format → exit 2; --target prod dengan env lokal tercampur → exit 3 (guard)", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "i3-cli-"));
   try {
     const rd = path.join(root, "run");
     assert.equal(run("transform-load.ts", ["--target", "local", "--run-dir", rd, "--bukan-flag"]).status, 2);
-    assert.equal(run("transform-load.ts", ["--target", "prod", "--run-dir", rd]).status, 2);
+    // prod diterima parser, tetapi env uji memuat SUPABASE_URL (keluarga lokal/staging): ditolak guard (exit 3), bukan dipakai
+    assert.equal(run("transform-load.ts", ["--target", "prod", "--run-dir", rd]).status, 3);
+    assert.equal(run("transform-load.ts", ["--target", "production", "--run-dir", rd]).status, 2);
     assert.equal(run("transform-load.ts", ["--run-dir", rd]).status, 2);
     const bad = run("transform-load.ts", ["--target", "local", "--run-dir", rd, "--allow-reject", "tanpatitikdua"]);
     assert.equal(bad.status, 2);

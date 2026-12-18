@@ -6,7 +6,7 @@
  *
  * Jalankan SETELAH export-appwrite.ts di run-dir yang sama (owner cadangan dibaca dari export/tables/*.jsonl).
  *   --appwrite prod|staging   sumber Appwrite (default prod; env sama dengan export-appwrite.ts)
- *   --target local|staging    TUJUAN run (nama run-id), bukan sumber
+ *   --target local|staging|prod   TUJUAN run (nama run-id), bukan sumber (prod: hanya --appwrite prod, env bersih; lihat export-appwrite.ts)
  *   --run-dir | --run-id | --out-dir (alias --run-dir) | --kind    sama dengan export-appwrite.ts
  *   --only a,b      bucket tertentu
  *   --resume        lewati file yang ukuran + sha256-nya cocok dengan indeks
@@ -32,7 +32,7 @@ await runMain(async () => {
     concurrency: { type: "string", default: "4" },
     "page-size": { type: "string", default: "100" },
   });
-  const appwriteKind = parseAppwriteKind(raw);
+  const appwriteKind = parseAppwriteKind(raw, common.target);
   const concurrency = parsePositiveInt(raw.concurrency, "--concurrency", 16);
   const pageSize = parsePositiveInt(raw["page-size"], "--page-size", 5000);
   const { run, kind } = openExportRun(common, raw);

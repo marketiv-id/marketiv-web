@@ -1,8 +1,9 @@
 import { parseArgs } from "node:util";
 
 import { UsageError } from "./exit.ts";
+import { assertProdEnvClean } from "./guard.ts";
 
-export type Target = "local" | "staging";
+export type Target = "local" | "staging" | "prod";
 
 export interface CommonFlags {
   target: Target;
@@ -20,8 +21,13 @@ export interface CommonFlags {
 type ExtraSpec = Record<string, { type: "boolean" | "string"; default?: boolean | string }>;
 
 /**
- * Parser bersama. Flag tak dikenal ditolak (exit 2). `--target prod` TIDAK diimplementasikan
- * di Fase 9 (sesi gladi hanya local/staging).
+ * Parser bersama. Flag tak dikenal ditolak (exit 2).
+ *
+ * `--target prod` diterima di sini, tetapi TIDAK otomatis boleh melakukan apa pun. Pagar prod berlapis:
+ *   1. di sini  : env harus bersih dari campuran staging/Appwrite-staging (assertProdEnvClean, exit 3);
+ *   2. createSupabase/assertSupabaseTarget (lib/guard.ts): --confirm-ref = ref prod terpin, URL persis, DB URL tervalidasi;
+ *   3. tiap skrip penulis: assertProdWriteFlags (--require-empty wajib kecuali --dry-run).
+ * Skrip yang tidak boleh menyentuh prod (reset-target, login-hash-check) memanggil denyProd.
  */
 export function parseCli<E extends ExtraSpec>(argv: string[], extra?: E) {
   let parsed;
@@ -49,8 +55,8 @@ export function parseCli<E extends ExtraSpec>(argv: string[], extra?: E) {
   }
   const v = parsed.values as Record<string, string | boolean | undefined>;
   const target = v.target;
-  if (target === "prod") throw new UsageError("--target prod tidak diimplementasikan di sesi Fase 9");
-  if (target !== "local" && target !== "staging") throw new UsageError("--target local|staging wajib");
+  if (target !== "local" && target !== "staging" && target !== "prod") throw new UsageError("--target local|staging|prod wajib");
+  if (target === "prod") assertProdEnvClean();
   const batchSize = Number(v["batch-size"]);
   if (!Number.isInteger(batchSize) || batchSize < 1) throw new UsageError("--batch-size harus bilangan bulat > 0");
   const limit = v.limit === undefined ? undefined : Number(v.limit);

@@ -33,6 +33,21 @@ export interface AuthAdminPort {
 // REST (GoTrue admin API)
 // ---------------------------------------------------------------------------
 
+/**
+ * Jumlah akun Auth (untuk --require-empty). REST: satu halaman berisi 1 akun cukup untuk tahu "tidak kosong";
+ * hasilnya 0 atau 1 (bukan total). Pg: hitungan sebenarnya dari auth.users.
+ */
+export async function restCountAuthUsers(admin: SupabaseClient): Promise<number> {
+  const { data, error } = await admin.auth.admin.listUsers({ page: 1, perPage: 1 });
+  if (error) throw new Error(`listUsers gagal (code=${safeCode(error.code ?? error.status)})`);
+  return data.users.length;
+}
+
+export async function pgCountAuthUsers(db: PgQueryable): Promise<number> {
+  const r = await db.query("select count(*)::int as n from auth.users");
+  return Number(r.rows[0]?.n ?? 0);
+}
+
 /** Pesan GoTrue untuk email ganda: "A user with this email address has already been registered". */
 const ALREADY_RE = /already|exists|registered/i;
 

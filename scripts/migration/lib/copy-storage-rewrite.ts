@@ -105,7 +105,7 @@ export async function preflightRewriteEnv(db: DbPort, env: { supabaseUrl?: strin
     }
   }
   if (needsPrivate && !env.appOrigin) throw new PrereqError("Env APP_ORIGIN belum diset (dibutuhkan untuk menulis referensi file privat)");
-  if (needsPublic && !env.supabaseUrl) throw new PrereqError("Env SUPABASE_URL belum diset (dibutuhkan untuk menulis URL publik)");
+  if (needsPublic && !env.supabaseUrl) throw new PrereqError("Env URL Supabase target belum diset (SUPABASE_URL; prod: SUPABASE_PROD_URL), dibutuhkan untuk menulis URL publik");
 }
 
 export async function runRewritePhase(opts: RewriteOptions): Promise<RewriteSummary> {
@@ -133,7 +133,7 @@ export async function runRewritePhase(opts: RewriteOptions): Promise<RewriteSumm
       return { ok: false, reason: REASON_REWRITE.UPLOAD_DITOLAK, detail: { uploadReason: entry.reason ?? null } };
     }
     if (isPublicBucket(entry.newBucket)) {
-      if (!opts.supabaseUrl) throw new PrereqError("Env SUPABASE_URL belum diset (dibutuhkan untuk menulis URL publik)");
+      if (!opts.supabaseUrl) throw new PrereqError("Env URL Supabase target belum diset (SUPABASE_URL; prod: SUPABASE_PROD_URL), dibutuhkan untuk menulis URL publik");
       return { ok: true, url: publicObjectUrl(opts.supabaseUrl, entry.newBucket, entry.newPath) };
     }
     // Privat: butuh baris user_files (storage_file_id lama atau path baru) di bucket lama/baru.
