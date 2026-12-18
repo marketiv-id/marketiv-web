@@ -25,7 +25,7 @@ Appwrite produksi tidak bisa diakses. Sumber data final = backup 2026-10-31 (dip
 | **SUB** | Sub agen | Menjalankan perintah di mesin operator (env rahasia dimuat dari berkas di luar repo, tanpa echo), verifikasi SQL/`dig`/`curl`, menulis laporan tanpa PII. Hanya bergerak ke prod setelah "ya" pemilik untuk langkah itu. |
 | **SEH** | Sehan | **Wajib hadir** saat go-live (langkah 28-35, kartu M-004): ikut memverifikasi smoke test dan perbandingan DNS sebagai pemeriksa kedua. Peran rinci mengikuti kartu M-004. |
 
-Istilah: **T0** = jam pemilik mengetik "GO CUTOVER" (langkah 28). **T_dns** = jam record DNS diubah (langkah 30). **T_buka** = jam sertifikat valid dan smoke produksi lulus (langkah 34). **TBD-S-H** = nilai target Netlify yang disusun sub agen S-H di changeset DNS go-live (lihat [§6](#6-dns-snapshot-zona-hostinger-dan-changeset-go-live)); **TBD-JADWAL** = tanggal/jam T0, diputuskan pemilik.
+Istilah: **T0** = jam pemilik mengetik "GO CUTOVER" (langkah 28). **T_dns** = jam record DNS diubah (langkah 30). **T_buka** = jam sertifikat valid dan smoke produksi lulus (langkah 34). **lihat changeset (~/migration-data/dns-go-live-changeset.md, di luar repo)** = nilai target Netlify yang disusun sub agen S-H di changeset DNS go-live (lihat [§6](#6-dns-snapshot-zona-hostinger-dan-changeset-go-live)); **TBD-JADWAL** = tanggal/jam T0, diputuskan pemilik.
 
 Kontrak skrip (`scripts/migration/`): flag bersama `--target local|staging|prod`, `--run-dir` / `--run-id`, `--dry-run`, `--confirm-ref <ref>`, `--only`, `--batch-size`, `--resume`, `--limit`, `--require-empty`, `--allow-reject tabel:alasan`. Exit code: 0 ok, 1 reject/selisih (reconcile 1 = **NO-GO**), 2 salah pakai, 3 guard menolak, 4 jaringan/auth (aman diulang), 5 prasyarat, 130 interupsi. **`--target prod` belum diimplementasikan pada commit ini** (`lib/cli.ts` menolaknya; guard hanya mengenal ref staging terpin). Pengaktifannya = tugas terpisah dengan review khusus pemilik (langkah 10); semua perintah `--target prod` di bawah baru berlaku setelah itu digabung.
 
@@ -205,7 +205,7 @@ Semua perintah `--target prod` butuh persetujuan "ya" PEM per langkah dan guard 
 |---|---|---|---|---|---|
 | 28 | **Persetujuan go-live** | Pra-cek singkat: dump/backup terbaru <= 24 jam (ulang langkah 23 bila lebih), snapshot zona §6 siap di tangan, status Supabase prod bukan paused, kredit Netlify, Sehan hadir. **PEM mengetik "GO CUTOVER" di chat**; ORK mencatat jam T0. Tanpa kalimat itu, langkah 29-35 **tidak dijalankan**. | PEM + ORK + SEH | Jam T0 dan kalimat persetujuan tercatat. | Tunda. |
 | 29 | Publish kedua site + Visitor access publik (X1) | Site user dan admin > Deploys > deploy langkah 25 > **Publish deploy**. Lalu di kedua site Visitor access dari login tim ke **non-production deploys only** (publik pada Production; preview/branch tetap terlindungi). Auto publishing tetap mati. | PEM | `https://marketiv-production.netlify.app` (atau permalink) dan `marketiv-admin.netlify.app` terbuka tanpa login tim. | Visitor access kembali login tim (§9). |
-| 30 | Ubah DNS di hPanel | hPanel Hostinger > DNS `marketiv.id`: ubah **hanya** `ALIAS @`, `CNAME www`, dan **tambah** `CNAME admin` ke nilai target Netlify di changeset DNS go-live (disusun sub agen S-H; lihat changeset DNS; nilai di sini **TBD-S-H**: apex = `TBD-S-H`, `www` = `TBD-S-H`, `admin` = `TBD-S-H`). Jangan menyentuh MX, SPF, DKIM, DMARC, Mailtrap, `autodiscover`, `autoconfig`, `ftp`, `staging`, `finance`. TTL 300. Catat jam T_dns. SEH membandingkan tiap record dengan changeset. | PEM + SEH | hPanel menampilkan 3 perubahan; sisa 18 record persis §6. | Kembalikan ke tabel §6 (R-B). |
+| 30 | Ubah DNS di hPanel | hPanel Hostinger > DNS `marketiv.id`: ubah **hanya** `ALIAS @`, `CNAME www`, dan **tambah** `CNAME admin` ke nilai target Netlify di changeset DNS go-live (disusun sub agen S-H; lihat changeset DNS; nilai di sini **lihat changeset (~/migration-data/dns-go-live-changeset.md, di luar repo)**: apex = `ALIAS apex-loadbalancer.netlify.com` (fallback `A 75.2.60.5` bila hPanel menolak ALIAS pada apex), `www` = `CNAME marketiv-production.netlify.app`, `admin` = `CNAME marketiv-admin.netlify.app` (nilai dibaca dari panel Netlify 'Pending External DNS verification', 2026-12-18)). Jangan menyentuh MX, SPF, DKIM, DMARC, Mailtrap, `autodiscover`, `autoconfig`, `ftp`, `staging`, `finance`. TTL 300. Catat jam T_dns. SEH membandingkan tiap record dengan changeset. | PEM + SEH | hPanel menampilkan 3 perubahan; sisa 18 record persis §6. | Kembalikan ke tabel §6 (R-B). |
 | 31 | Propagasi, sertifikat, Force HTTPS | SUB: `dig +short marketiv.id @1.1.1.1` dan `@8.8.8.8`, `dig +short www.marketiv.id`, `dig +short admin.marketiv.id` = target changeset. PEM: Netlify (kedua site) > Domain management > **Verify DNS configuration**; tunggu sertifikat `marketiv.id`, `www`, `admin`; aktifkan **Force HTTPS**. Bila perlu *Renew certificate* (batas §4). | SUB + PEM | `curl -sS -o /dev/null -w "%{http_code}\n" https://marketiv.id/` = 200 dengan sertifikat valid (tanpa peringatan); `www` mengarah ke apex; `https://admin.marketiv.id` 200. | R-B bila melewati `T_dns + 60 menit`. |
 | 32 | Midtrans Notification URL production | Dashboard Midtrans (**production**, K5) > Settings > Configuration > Payment Notification URL = `https://marketiv.id/api/webhooks/midtrans`. Dilakukan **setelah** sertifikat valid. URL lama tercatat di langkah 9. | PEM | URL tersimpan; tes notifikasi dari dashboard = diterima. | Kembalikan ke URL lama. |
 | 33 | **Smoke test produksi** (domain nyata) | Jalankan §7 (semua baris, S14 di sini). Kredensial akun uji internal hanya di password manager PEM. Catat hasil tiap baris; SEH pemeriksa kedua. Bersihkan data uji. | PEM + SUB + SEH | Semua baris lulus (S14 boleh "ditunda" bila Midtrans production belum aktif, keputusan tertulis). | R-B bila NO-GO. |
@@ -230,12 +230,12 @@ Snapshot zona `marketiv.id` sebelum go-live (20 record; sumber: brief orkestrato
 
 | # | Nama | Tipe | Nilai | TTL | Berubah saat go-live |
 |---|---|---|---|---|---|
-| 1 | `@` | ALIAS | `marketiv.id.cdn.hstgr.net` | 300 | **Ya** (TBD-S-H) |
-| 2 | `www` | CNAME | `www.marketiv.id.cdn.hstgr.net` | 300 | **Ya** (TBD-S-H) |
-| 3 | `@` | MX | prioritas 5 `mx1.hostinger.com` | | Tidak |
-| 4 | `@` | MX | prioritas 10 `mx2.hostinger.com` | | Tidak |
-| 5 | `@` | TXT | `v=spf1 include:_spf.mail.hostinger.com ~all` | | Tidak (SPF diubah hanya di langkah 6 bila K4 butuh) |
-| 6 | `_dmarc` | TXT | `v=DMARC1; p=none` | | Tidak |
+| 1 | `@` | ALIAS | `marketiv.id.cdn.hstgr.net` | 300 | **Ya** (ALIAS `apex-loadbalancer.netlify.com` / CNAME `marketiv-production.netlify.app`; lihat langkah 30) |
+| 2 | `www` | CNAME | `www.marketiv.id.cdn.hstgr.net` | 300 | **Ya** (ALIAS `apex-loadbalancer.netlify.com` / CNAME `marketiv-production.netlify.app`; lihat langkah 30) |
+| 3 | `@` | MX | prioritas 5 `mx1.hostinger.com` | 14400 | Tidak |
+| 4 | `@` | MX | prioritas 10 `mx2.hostinger.com` | 14400 | Tidak |
+| 5 | `@` | TXT | `v=spf1 include:_spf.mail.hostinger.com ~all` | 3600 | Tidak (SPF diubah hanya di langkah 6 bila K4 butuh) |
+| 6 | `_dmarc` | TXT | `v=DMARC1; p=none` | 3600 | Tidak |
 | 7 | `hostingermail-a._domainkey` | CNAME | `hostingermail-a.dkim.mail.hostinger.com` | | Tidak |
 | 8 | `hostingermail-b._domainkey` | CNAME | `hostingermail-b.dkim.mail.hostinger.com` | | Tidak |
 | 9 | `hostingermail-c._domainkey` | CNAME | `hostingermail-c.dkim.mail.hostinger.com` | | Tidak |
@@ -245,16 +245,16 @@ Snapshot zona `marketiv.id` sebelum go-live (20 record; sumber: brief orkestrato
 | 13 | `mt31` | CNAME | `smtp.mailtrap.live` | | Tidak |
 | 14 | `autodiscover` | CNAME | `autodiscover.mail.hostinger.com` | | Tidak |
 | 15 | `autoconfig` | CNAME | `autoconfig.mail.hostinger.com` | | Tidak |
-| 16 | `ftp` | A | `153.92.11.103` (hasil `dig`) | | Tidak |
-| 17 | `staging` | A | `153.92.11.103` (per brief; salin ulang dari hPanel) | | Tidak (K2) |
-| 18 | `staging` | AAAA | salin dari hPanel | | Tidak (K2) |
-| 19 | `finance` | A | `153.92.11.103` (per brief; salin ulang dari hPanel) | | Tidak (K2) |
-| 20 | `finance` | AAAA | salin dari hPanel | | Tidak (K2) |
+| 16 | `ftp` | A | `153.92.11.103` | 1800 | Tidak |
+| 17 | `staging` | A | `153.92.11.103` | 1800 | Tidak (K2) |
+| 18 | `staging` | AAAA | `2a02:4780:6:1512:0:967:ff7e:4` | 1800 | Tidak (K2) |
+| 19 | `finance` | A | `153.92.11.103` | 1800 | Tidak (K2) |
+| 20 | `finance` | AAAA | `2a02:4780:6:1512:0:967:ff7e:4` | 1800 | Tidak (K2) |
 
 Catatan:
 - **Selisih yang perlu dicek PEM di langkah 13.** `dig` publik (2026-12-18) untuk `staging`, `finance`, dan apex mengembalikan IP CDN Hostinger yang berputar dengan TTL 60 (bukan `153.92.11.103`); hanya `ftp` yang menjawab `153.92.11.103`. Kemungkinan record zona di-proxy CDN Hostinger. Nilai zona yang benar dibaca dari hPanel dan dipakai sebagai snapshot; jangan mengandalkan `dig` untuk nilai A/AAAA.
-- Record baru go-live: `admin` CNAME (target TBD-S-H). **Tidak dibuat:** `midtrans-webhook` (NXDOMAIN, tidak dipakai), `api*` (Appwrite; tidak ada).
-- Changeset go-live **detail** (nilai target Netlify per record, urutan, verifikasi) disusun sub agen S-H: lihat changeset DNS (tautan ditambahkan ORK saat berkas itu digabung). Dokumen ini **tidak** mengarang nilai Netlify; tempat kosongnya `TBD-S-H`.
+- Record baru go-live: `admin` CNAME (target lihat changeset (~/migration-data/dns-go-live-changeset.md, di luar repo)). **Tidak dibuat:** `midtrans-webhook` (NXDOMAIN, tidak dipakai), `api*` (Appwrite; tidak ada).
+- Changeset go-live **detail** (nilai target Netlify per record, urutan, verifikasi) disusun sub agen S-H: lihat changeset DNS (tautan ditambahkan ORK saat berkas itu digabung). Dokumen ini **tidak** mengarang nilai Netlify; tempat kosongnya `lihat changeset (~/migration-data/dns-go-live-changeset.md, di luar repo)`.
 - MX/SPF/DKIM/DMARC: perubahan apex `ALIAS` tidak boleh menghapus record lain di apex; verifikasi setelah ubah dengan `dig MX marketiv.id` dan `dig TXT marketiv.id` (harus sama dengan tabel).
 
 ## 7. Smoke test (langkah 26 di permalink; langkah 33 di domain nyata)
