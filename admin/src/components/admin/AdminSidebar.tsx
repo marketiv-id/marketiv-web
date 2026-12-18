@@ -15,6 +15,9 @@ import {
   PanelLeftOpen,
   Landmark,
   ClipboardCheck,
+  Gavel,
+  UserX,
+  Vault,
 } from "lucide-react";
 import { MarketivLogo } from "@/components/ui/MarketivLogo";
 import { cn } from "@/lib/utils";
@@ -255,6 +258,42 @@ export function AdminSidebar({
                 )}
               />
               {!isRail && <span className="truncate">Penarikan Dana</span>}
+            </Link>
+
+            <Link
+              href="/users"
+              onClick={onClose}
+              title={isRail ? "Moderasi Akun" : undefined}
+              aria-current={pathname.startsWith("/users") ? "page" : undefined}
+              className={cn("group flex items-center rounded-xl transition-all relative overflow-hidden font-bold text-xs", isRail ? "h-11 w-11 justify-center mx-auto" : "px-3.5 py-2.5 gap-3 w-full", pathname.startsWith("/users") ? "bg-[#0c172b] text-white shadow-md shadow-[#0c172b]/15" : "text-stone-700 hover:bg-stone-100 hover:text-stone-900")}
+            >
+              <UserX className={cn("h-4 w-4 shrink-0 transition-transform group-hover:scale-110", pathname.startsWith("/users") ? "text-[#f97316]" : "text-stone-400 group-hover:text-stone-700")} aria-hidden="true" />
+              {!isRail && <span className="truncate">Moderasi Akun</span>}
+              {isRail && <span className="sr-only">Moderasi Akun</span>}
+            </Link>
+
+            <Link
+              href="/appeals"
+              onClick={onClose}
+              title={isRail ? "Review Banding" : undefined}
+              aria-current={pathname.startsWith("/appeals") ? "page" : undefined}
+              className={cn("group flex items-center rounded-xl transition-all relative overflow-hidden font-bold text-xs", isRail ? "h-11 w-11 justify-center mx-auto" : "px-3.5 py-2.5 gap-3 w-full", pathname.startsWith("/appeals") ? "bg-[#0c172b] text-white shadow-md shadow-[#0c172b]/15" : "text-stone-700 hover:bg-stone-100 hover:text-stone-900")}
+            >
+              <Gavel className={cn("h-4 w-4 shrink-0 transition-transform group-hover:scale-110", pathname.startsWith("/appeals") ? "text-[#f97316]" : "text-stone-400 group-hover:text-stone-700")} aria-hidden="true" />
+              {!isRail && <span className="truncate">Review Banding</span>}
+              {isRail && <span className="sr-only">Review Banding</span>}
+            </Link>
+
+            <Link
+              href="/escrow"
+              onClick={onClose}
+              title={isRail ? "Refund Escrow" : undefined}
+              aria-current={pathname.startsWith("/escrow") ? "page" : undefined}
+              className={cn("group flex items-center rounded-xl transition-all relative overflow-hidden font-bold text-xs", isRail ? "h-11 w-11 justify-center mx-auto" : "px-3.5 py-2.5 gap-3 w-full", pathname.startsWith("/escrow") ? "bg-[#0c172b] text-white shadow-md shadow-[#0c172b]/15" : "text-stone-700 hover:bg-stone-100 hover:text-stone-900")}
+            >
+              <Vault className={cn("h-4 w-4 shrink-0 transition-transform group-hover:scale-110", pathname.startsWith("/escrow") ? "text-[#f97316]" : "text-stone-400 group-hover:text-stone-700")} aria-hidden="true" />
+              {!isRail && <span className="truncate">Refund Escrow</span>}
+              {isRail && <span className="sr-only">Refund Escrow</span>}
             </Link>
           </div>
 

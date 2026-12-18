@@ -1,10 +1,9 @@
-import { Query } from "appwrite";
-import { databases } from "@/lib/appwrite/databases";
-import { appwriteConfig } from "@/lib/appwrite/config";
 import type { ServiceResult } from "@/types/domain";
 import type { AppNotification, NotifType } from "@/types/notification.types";
 import type { UserRole } from "@/types/domain";
-import { executeFunction, FUNCTION_IDS } from "@/lib/appwrite/functions";
+import { callApi } from "@/lib/api/call-api";
+import { createClient } from "@/lib/supabase/client";
+import { rowsToDocs } from "./legacy-doc";
 import {
   type Doc,
   str,
@@ -16,21 +15,14 @@ import {
 } from "./service-result";
 
 /**
- * Lapisan Appwrite notifikasi — satu untuk UMKM dan Kreator.
+ * Notifikasi — satu untuk UMKM dan Kreator.
  *
- * Baris `notifications` ditulis Function dengan
- * `[Permission.read(Role.user(userId)), Permission.update(Role.user(userId))]`.
- * Konsekuensinya:
- * - Baca & tandai-sudah-dibaca BISA dari klien.
- * - Hapus TIDAK bisa — tidak ada `Permission.delete`. UI-nya karena itu tidak
- *   menawarkan hapus; lihat catatan di NotificationView.
- *
- * Sampai perbaikan permission baris di 4 Function penulis notifikasi dideploy
- * (§B handoff Alur B), daftar ini bisa pulang kosong meski barisnya ada. Kosong
- * ditampilkan sebagai empty state, bukan error.
+ * BACA lewat supabase-js + RLS (pemilik saja). TULIS (tandai dibaca, tandai
+ * semua, hapus) lewat Route Handler `/api/notifications/*` → RPC yang memfilter
+ * `user_id` = sesi; browser tidak pernah menulis `notifications` langsung.
+ * Daftar kosong ditampilkan sebagai empty state, bukan error.
  */
 
-const DB = appwriteConfig.databaseId;
 const COLLECTION = "notifications";
 const PAGE_LIMIT = 100;
 
@@ -109,30 +101,24 @@ export async function getNotificationsFromAppwrite(
   if (!auth.ok) return auth.result;
 
   try {
+    const supabase = createClient();
     const notifications: AppNotification[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
-
-    while (hasMore) {
-      const queries = [
-        Query.equal("userId", auth.userId),
-        Query.orderDesc("$createdAt"),
-        Query.limit(PAGE_LIMIT),
-      ];
-      if (cursor) queries.push(Query.cursorAfter(cursor));
-
-      const res = await databases.listDocuments(DB, COLLECTION, queries);
-      const docs = res.documents as unknown as Doc[];
-      
-      for (const d of docs) {
-        notifications.push(mapNotification(d, role));
-      }
-
-      if (docs.length < PAGE_LIMIT) {
-        hasMore = false;
-      } else {
-        cursor = str(docs[docs.length - 1].$id);
-      }
+    // Padanan cursorAfter Appwrite: halaman berurutan stabil (created_at, id)
+    // turun. Offset dipakai, bukan keyset `.lt("created_at")`, karena beberapa
+    // notifikasi bisa berbagi created_at yang sama (ditulis satu transaksi) dan
+    // keyset tunggal akan melompati sebagian.
+    for (let offset = 0; ; offset += PAGE_LIMIT) {
+      const { data, error } = await supabase
+        .from(COLLECTION)
+        .select("*")
+        .eq("user_id", auth.userId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(offset, offset + PAGE_LIMIT - 1);
+      if (error) throw error;
+      const docs = rowsToDocs(COLLECTION, data);
+      for (const d of docs) notifications.push(mapNotification(d, role));
+      if (docs.length < PAGE_LIMIT) break;
     }
 
     return ok(notifications);
@@ -145,7 +131,7 @@ export async function markNotificationReadInAppwrite(
   id: string
 ): Promise<ServiceResult<null>> {
   try {
-    await databases.updateDocument(DB, COLLECTION, id, { isRead: true });
+    await callApi("updateNotification", { id, isRead: true });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, noData<null>());
@@ -153,9 +139,8 @@ export async function markNotificationReadInAppwrite(
 }
 
 /**
- * Tandai semua sebagai dibaca. Tidak ada operasi batch di Appwrite, jadi ini
- * N update paralel. Kegagalan sebagian dilaporkan sebagai gagal — pemanggil
- * memuat ulang daftar supaya layar tidak mengklaim lebih dari yang terjadi.
+ * Tandai semua sebagai dibaca — satu request, satu UPDATE di server (hanya
+ * notifikasi milik sendiri yang belum dibaca).
  */
 export async function markAllNotificationsReadInAppwrite(
   ids: string[]
@@ -163,7 +148,7 @@ export async function markAllNotificationsReadInAppwrite(
   if (ids.length === 0) return ok(null);
 
   try {
-    await executeFunction(FUNCTION_IDS.markNotificationsRead, { ids });
+    await callApi("markNotificationsRead", { ids });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, noData<null>());
@@ -174,7 +159,7 @@ export async function deleteNotificationInAppwrite(
   id: string
 ): Promise<ServiceResult<null>> {
   try {
-    await databases.deleteDocument(DB, COLLECTION, id);
+    await callApi("deleteNotification", { id });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, noData<null>());

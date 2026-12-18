@@ -27,7 +27,9 @@ build/
 *.cert
 *.p12
 *.pfx
-*-*-*.json
+# *-*-*.json (dicabut: pola ini mengabaikan JSON bernama berstrip; mis. package-lock/tsconfig turunan)
+# Laporan audit migrasi bertanggal (tanpa PII) wajib ikut ter-commit.
+!docs/marketiv-supabase-migration-v1/audit/*.json
 *service-account*.json
 *credentials*.json
 /marketiv-*.json
@@ -62,3 +64,6 @@ appwrite.config.json
 .mcp.json
 .antigravity/
 *.pdf
+
+# Tooling migrasi: hasil export Appwrite (PII + hash password) — JANGAN di-commit
+scripts/migration/.data/

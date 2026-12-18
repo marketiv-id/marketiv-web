@@ -1,8 +1,4 @@
-import {
-  AdminFunctionExecutionError,
-  executeAdminFunction,
-} from "@/lib/admin/execute-function";
-import { FUNCTION_IDS } from "@/lib/admin/appwrite";
+import { AdminFunctionExecutionError, callAdminApi } from "@/lib/api/call-api";
 import {
   AdminWithdrawal,
   AdminWithdrawalQueue,
@@ -87,8 +83,8 @@ async function getAdminWithdrawalPage(
   offset: number,
 ): Promise<AdminWithdrawalQueue> {
   try {
-    return await executeAdminFunction(
-      FUNCTION_IDS.getAdminWithdrawalQueue,
+    return await callAdminApi(
+      "getAdminWithdrawalQueue",
       { status, limit: QUEUE_LIMIT, offset },
       isAdminWithdrawalQueue,
       "Gagal memuat antrean penarikan.",
@@ -159,8 +155,9 @@ async function reviewAndRefresh(
 ): Promise<WithdrawalMutationResult> {
   let response: ReviewWithdrawalResponse;
   try {
-    response = await executeAdminFunction(
-      FUNCTION_IDS.reviewWithdrawal,
+    // POST /api/admin/withdrawals/[id]/review → RPC transition_withdrawal (0028).
+    response = await callAdminApi(
+      "reviewWithdrawal",
       payload,
       isReviewWithdrawalResponse,
       "Gagal memperbarui penarikan.",
@@ -175,7 +172,7 @@ async function reviewAndRefresh(
   if (response.status !== expectedStatus) {
     throw new AdminFunctionExecutionError(
       502,
-      "Status respons Function withdrawal tidak sesuai action.",
+      "Status respons withdrawal tidak sesuai action.",
     );
   }
 

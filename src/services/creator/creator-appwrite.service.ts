@@ -1,12 +1,7 @@
-import { Query, ID, Permission, Role } from "appwrite";
-import { databases } from "@/lib/appwrite/databases";
-import { appwriteConfig } from "@/lib/appwrite/config";
-import { uploadPublicFile, FileRuleError } from "@/lib/appwrite/storage";
-import {
-  executeFunction,
-  FunctionExecutionError,
-  FUNCTION_IDS,
-} from "@/lib/appwrite/functions";
+import { uploadPublicFile, FileRuleError, type PublicBucket } from "@/lib/supabase/storage";
+import { callApi, FunctionExecutionError } from "@/lib/api/call-api";
+import { createClient } from "@/lib/supabase/client";
+import { rowToDoc, rowsToDocs, type LegacyTableName } from "@/services/shared/legacy-doc";
 import {
   type Doc,
   str,
@@ -47,8 +42,11 @@ import {
  *
  * Sumber kebenaran skema: 00_BACKEND/appwrite.config.json (tables camelCase,
  * KECUALI `conversations` & `messages` yang snake_case).
- * Pola sama dengan src/services/umkm/umkm-appwrite.service.ts:
- * getSession() untuk kepemilikan → databases.listDocuments → mapper $id→id.
+ * Fase 5 (migrasi Supabase): semua BACA lewat Supabase — query langsung
+ * supabase-js + RLS (→ `rowToDoc` → mapper lama) atau Route Handler
+ * `/api/creator/*` lewat `callApi`. Fase 6: tulis rate card, profil, akun
+ * sosial, portofolio, dan upload publik lewat Route Handler / Supabase Storage.
+ * Tulis alur bisnis & uang masih Appwrite sampai Fase 7–8 (`TODO(fase-0x)`).
  *
  * Tiga jenis baca WAJIB lewat Function DTO, bukan query klien:
  * - Profil ....... join creator_profiles + creator_social_accounts + akun Auth.
@@ -72,25 +70,6 @@ import {
  *   perbaikan permission baris di 4 Function penulis notifikasi dideploy.
  */
 
-const DB = appwriteConfig.databaseId;
-
-const COLLECTIONS = {
-  campaigns: "campaigns",
-  campaignBriefs: "6ab530d00018edb50097",
-  campaignAssets: "campaign_assets",
-  claims: "campaign_claims",
-  submissions: "campaign_submissions",
-  rateCards: "rate_cards",
-  rateCardPackages: "rate_card_packages",
-  creatorProfiles: "creator_profiles",
-  creatorSocialAccounts: "creator_social_accounts",
-  creatorPortfolios: "creator_portfolios",
-  umkmProfiles: "umkm_profiles",
-  transactions: "transactions",
-  notifications: "notifications",
-  orders: "orders",
-  offers: "offers",
-} as const;
 
 const PAGE_LIMIT = 100;
 
@@ -125,21 +104,42 @@ function submissionDeadline(claimedAt: string, submissionDays: number): string {
   return claimed.toISOString();
 }
 
-/** Query.equal dengan array dibatasi 100 nilai. */
-async function listByIds(collectionId: string, field: string, ids: string[], extra: string[] = []) {
+/**
+ * Baca Supabase (Fase 5): browser → supabase-js, dibatasi RLS
+ * (supabase/migrations/0011_rls_select.sql). Baris dikembalikan sebagai Doc
+ * bergaya Appwrite lewat `rowToDoc()` supaya mapper di bawah tidak berubah.
+ *
+ * Filter kepemilikan (`creator_id = userId`, dll.) TETAP dipasang walau RLS
+ * sudah membatasi: tabel publik (campaigns, profil) tidak di-scope RLS ke
+ * pemanggil, dan filter eksplisit menjaga hasil identik dengan versi Appwrite.
+ */
+const db = () => createClient();
+
+type DbResult = { data: unknown; error: unknown };
+
+/** `{ data, error }` → rows, atau lempar error supabase-js (dipetakan failFromError). */
+function rowsOf(res: DbResult): Record<string, unknown>[] {
+  if (res.error) throw res.error;
+  return (res.data as Record<string, unknown>[] | null) ?? [];
+}
+
+/** Padanan `Query.equal(field, ids)` + limit 100 — `.in()` dengan kolom Postgres. */
+async function listByIds(table: LegacyTableName, column: string, ids: string[]): Promise<Doc[]> {
   if (ids.length === 0) return [];
-  const res = await databases.listDocuments(DB, collectionId, [
-    ...extra,
-    Query.equal(field, ids.slice(0, PAGE_LIMIT)),
-    Query.limit(PAGE_LIMIT),
-  ]);
-  return res.documents as unknown as Doc[];
+  // Nama tabel/kolom dinamis: tipe Database tidak bisa mempersempitnya di sini.
+  const query = (db().from(table as "campaigns") as unknown as {
+    select: (c: string) => { in: (col: string, v: string[]) => { limit: (n: number) => PromiseLike<DbResult> } };
+  })
+    .select("*")
+    .in(column, ids.slice(0, PAGE_LIMIT))
+    .limit(PAGE_LIMIT);
+  return rowsToDocs(table, rowsOf(await query));
 }
 
 /** Peta userId UMKM → profil, untuk brandName & brandAvatar. */
 async function loadUmkmProfiles(umkmIds: string[]): Promise<Map<string, Doc>> {
   const unique = Array.from(new Set(umkmIds.filter(Boolean)));
-  const profiles = await listByIds(COLLECTIONS.umkmProfiles, "userId", unique);
+  const profiles = await listByIds("umkm_profiles", "user_id", unique);
   return new Map(profiles.map((p) => [str(p.userId), p]));
 }
 
@@ -270,21 +270,21 @@ const mapTransaction = (d: Doc): CreatorTransaction => {
   };
 };
 
-// ── READS via Function DTO ───────────────────────────────────────────────────
+// ── READS via Route Handler (dulu Function DTO) ──────────────────────────────
 //
-// Function menegakkan kepemilikan sendiri lewat header `x-appwrite-user-id`
-// (sesi aktif), jadi userId TIDAK pernah dikirim dari klien — tidak bisa dipalsukan.
+// Route `/api/creator/*` menegakkan kepemilikan sendiri dari sesi cookie
+// (`requireUser`), jadi userId TIDAK pernah dikirim dari klien — tidak bisa dipalsukan.
 
 /** Join creator_profiles + creator_social_accounts + akun Auth. */
 export async function getCreatorProfileFromAppwrite(): Promise<ServiceResult<CreatorProfile>> {
   try {
-    const data = await executeFunction<CreatorProfile>(FUNCTION_IDS.creatorProfile);
+    const data = await callApi<CreatorProfile>("creatorProfile");
     return { success: true, data };
   } catch (err) {
     if (err instanceof FunctionExecutionError && (err.statusCode === 404 || err.statusCode >= 500)) {
       await new Promise((resolve) => setTimeout(resolve, 350));
       try {
-        const retryData = await executeFunction<CreatorProfile>(FUNCTION_IDS.creatorProfile);
+        const retryData = await callApi<CreatorProfile>("creatorProfile");
         return { success: true, data: retryData };
       } catch (retryErr) {
         return failFromError<CreatorProfile>(retryErr, null as unknown as CreatorProfile);
@@ -297,7 +297,7 @@ export async function getCreatorProfileFromAppwrite(): Promise<ServiceResult<Cre
 /** Agregasi campaigns + claims + submissions + orders + escrows + wallets. */
 export async function getCreatorMetricsFromAppwrite(): Promise<ServiceResult<CreatorMetric>> {
   try {
-    const data = await executeFunction<CreatorMetric>(FUNCTION_IDS.creatorDashboardSummary);
+    const data = await callApi<CreatorMetric>("creatorDashboardSummary");
     return { success: true, data };
   } catch (err) {
     return failFromError<CreatorMetric>(err, null as unknown as CreatorMetric);
@@ -310,7 +310,7 @@ export async function getCreatorMetricsFromAppwrite(): Promise<ServiceResult<Cre
  */
 export async function getCreatorNegotiationsFromAppwrite(): Promise<ServiceResult<CreatorNegotiation[]>> {
   try {
-    const data = await executeFunction<CreatorNegotiation[]>(FUNCTION_IDS.creatorNegotiations);
+    const data = await callApi<CreatorNegotiation[]>("creatorNegotiations");
     return { success: true, data };
   } catch (err) {
     return failFromError<CreatorNegotiation[]>(err, []);
@@ -321,9 +321,7 @@ export async function getCreatorNegotiationByIdFromAppwrite(
   conversationId: string
 ): Promise<ServiceResult<CreatorNegotiation>> {
   try {
-    const data = await executeFunction<CreatorNegotiation>(FUNCTION_IDS.creatorNegotiations, {
-      conversationId,
-    });
+    const data = await callApi<CreatorNegotiation>("creatorNegotiations", { conversationId });
     return { success: true, data };
   } catch (err) {
     if (err instanceof FunctionExecutionError && err.code === "not_found") {
@@ -335,14 +333,12 @@ export async function getCreatorNegotiationByIdFromAppwrite(
 
 /**
  * Terima / tolak Custom Offer. Ini SATU-SATUNYA aksi kreator terhadap offer —
- * membuat offer adalah hak UMKM (docs/02_Modules/Offers/30_Business_Rules.md:13),
- * dan permission baris offer memang hanya memberi kreator `update`.
+ * membuat offer adalah hak UMKM (docs/02_Modules/Offers/30_Business_Rules.md:13).
  *
- * ⚠️ ORDER TIDAK DIBUAT DI SINI. `create-order` dipicu event
- * `offers.rows.*.update` dan berjalan ASINKRON — beberapa detik setelah tulisan
- * ini masuk. Pemanggil harus mem-poll, bukan menganggap ordernya langsung ada.
- * Membuat order dari klien juga akan ditolak: `orders` punya `$permissions`
- * kosong, hanya Function yang bisa menulis ke sana.
+ * Route + RPC `accept_offer` / `reject_offer` (0023). Menerima offer membuat
+ * order `pending_payment`, pesan sistem, dan notifikasi UMKM dalam SATU
+ * transaksi — tidak ada lagi jeda asinkron event `create-order`. Menerima
+ * ulang offer yang sudah diterima mengembalikan order yang sama (idempoten).
  */
 async function setOfferStatusInAppwrite(
   offerId: string,
@@ -351,16 +347,7 @@ async function setOfferStatusInAppwrite(
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
   try {
-    const offer = (await databases.getDocument(DB, COLLECTIONS.offers, offerId)) as unknown as Doc;
-
-    if (str(offer.creatorId) !== auth.userId) {
-      return fail("Hanya kreator penerima yang dapat menjawab penawaran ini.", "forbidden", null);
-    }
-    if (str(offer.status) !== "pending") {
-      return fail("Penawaran ini sudah dijawab sebelumnya.", "validation", null);
-    }
-
-    await databases.updateDocument(DB, COLLECTIONS.offers, offerId, { status });
+    await callApi(status === "accepted" ? "acceptOffer" : "rejectOffer", { offerId });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, null);
@@ -377,18 +364,23 @@ export const rejectOfferInAppwrite = (offerId: string) =>
 
 /**
  * Job Pool publik: semua campaign `active`, bukan hanya milik kreator ini.
- * `campaigns` punya read("any") sehingga tidak perlu Function.
+ * RLS `campaigns`: status <> 'draft' terbaca semua user login.
  */
 export async function getCreatorJobsFromAppwrite(): Promise<ServiceResult<CreatorJob[]>> {
   const auth = await requireUserId<CreatorJob[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.campaigns, [
-      Query.equal("status", "active"),
-      Query.orderDesc("$createdAt"),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    const docs = res.documents as unknown as Doc[];
+    const docs = rowsToDocs(
+      "campaigns",
+      rowsOf(
+        await db()
+          .from("campaigns")
+          .select("*")
+          .eq("status", "active")
+          .order("created_at", { ascending: false })
+          .limit(PAGE_LIMIT)
+      )
+    );
     const umkmById = await loadUmkmProfiles(docs.map((d) => str(d.umkmId)));
     return { success: true, data: docs.map((d) => mapJob(d, umkmById.get(str(d.umkmId)))) };
   } catch (err) {
@@ -401,19 +393,22 @@ export async function getCreatorJobByIdFromAppwrite(id: string): Promise<Service
   const auth = await requireUserId<CreatorJob>(null as unknown as CreatorJob);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.campaigns, [
-      Query.equal("$id", id),
-      Query.equal("status", "active"),
-      Query.limit(1),
-    ]);
-    const doc = res.documents[0] as unknown as Doc | undefined;
-    if (!doc) {
+    const res = await db()
+      .from("campaigns")
+      .select("*")
+      .eq("id", id)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (res.error) throw res.error;
+    if (!res.data) {
       return { success: false, data: null, error: "Job tidak ditemukan", code: "not_found" };
     }
+    const doc = rowToDoc("campaigns", res.data);
 
     const [briefs, assets, umkmById] = await Promise.all([
-      listByIds(COLLECTIONS.campaignBriefs, "campaignId", [id]),
-      listByIds(COLLECTIONS.campaignAssets, "campaignId", [id]),
+      listByIds("campaign_briefs", "campaign_id", [id]),
+      listByIds("campaign_assets", "campaign_id", [id]),
       loadUmkmProfiles([str(doc.umkmId)]),
     ]);
 
@@ -433,7 +428,10 @@ export async function getCreatorJobByIdFromAppwrite(id: string): Promise<Service
   }
 }
 
-/** `campaign_briefs.doAndDont` disimpan sebagai JSON string. */
+/**
+ * `campaign_briefs.doAndDont` dulu JSON string; kini jsonb yang di-stringify
+ * ulang oleh `rowToDoc()`, jadi parser ini tetap berlaku.
+ */
 function parseDoAndDont(value: unknown): CreatorJob["doAndDont"] {
   const raw = str(value);
   if (!raw) return undefined;
@@ -466,16 +464,18 @@ export async function getCreatorActiveWorkByIdFromAppwrite(
   try {
     // creatorId ikut sebagai filter, jadi klaim kreator lain tidak pernah terbaca
     // walaupun claimId-nya ditebak.
-    const res = await databases.listDocuments(DB, COLLECTIONS.claims, [
-      Query.equal("$id", id),
-      Query.equal("creatorId", auth.userId),
-      Query.limit(1),
-    ]);
-    const claim = res.documents[0] as unknown as Doc | undefined;
-    if (!claim) {
+    const res = await db()
+      .from("campaign_claims")
+      .select("*")
+      .eq("id", id)
+      .eq("creator_id", auth.userId)
+      .limit(1)
+      .maybeSingle();
+    if (res.error) throw res.error;
+    if (!res.data) {
       return { success: false, data: null, error: "Pekerjaan tidak ditemukan", code: "not_found" };
     }
-    const works = await buildActiveWorks([claim]);
+    const works = await buildActiveWorks([rowToDoc("campaign_claims", res.data)]);
     return { success: true, data: works[0] };
   } catch (err) {
     return failFromError<CreatorActiveWork>(err, null as unknown as CreatorActiveWork);
@@ -483,12 +483,17 @@ export async function getCreatorActiveWorkByIdFromAppwrite(
 }
 
 async function listOwnClaims(userId: string): Promise<Doc[]> {
-  const res = await databases.listDocuments(DB, COLLECTIONS.claims, [
-    Query.equal("creatorId", userId),
-    Query.orderDesc("$createdAt"),
-    Query.limit(PAGE_LIMIT),
-  ]);
-  return res.documents as unknown as Doc[];
+  return rowsToDocs(
+    "campaign_claims",
+    rowsOf(
+      await db()
+        .from("campaign_claims")
+        .select("*")
+        .eq("creator_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(PAGE_LIMIT)
+    )
+  );
 }
 
 /** Gabungkan klaim dengan campaign induk, profil UMKM, dan submission-nya. */
@@ -497,9 +502,9 @@ async function buildActiveWorks(claims: Doc[]): Promise<CreatorActiveWork[]> {
   const claimIds = claims.map((c) => str(c.$id));
 
   const [campaigns, submissions, assets] = await Promise.all([
-    listByIds(COLLECTIONS.campaigns, "$id", campaignIds),
-    listByIds(COLLECTIONS.submissions, "claimId", claimIds),
-    listByIds(COLLECTIONS.campaignAssets, "campaignId", campaignIds),
+    listByIds("campaigns", "id", campaignIds),
+    listByIds("campaign_submissions", "claim_id", claimIds),
+    listByIds("campaign_assets", "campaign_id", campaignIds),
   ]);
 
   const campaignById = new Map(campaigns.map((c) => [str(c.$id), c]));
@@ -567,15 +572,15 @@ export async function getCreatorSubmissionsFromAppwrite(): Promise<ServiceResult
   const auth = await requireUserId<CreatorSubmission[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.submissions, [
-      Query.equal("creatorId", auth.userId),
-      Query.orderDesc("$createdAt"),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    return {
-      success: true,
-      data: (res.documents as unknown as Doc[]).map(mapSubmission),
-    };
+    const rows = rowsOf(
+      await db()
+        .from("campaign_submissions")
+        .select("*")
+        .eq("creator_id", auth.userId)
+        .order("created_at", { ascending: false })
+        .limit(PAGE_LIMIT)
+    );
+    return { success: true, data: rowsToDocs("campaign_submissions", rows).map(mapSubmission) };
   } catch (err) {
     return failFromError<CreatorSubmission[]>(err, []);
   }
@@ -591,12 +596,17 @@ export async function getCreatorPortfolioFromAppwrite(): Promise<
   const auth = await requireUserId<CreatorPortfolioItem[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.creatorPortfolios, [
-      Query.equal("creatorId", auth.userId),
-      Query.orderDesc("$createdAt"),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    const docs = res.documents as unknown as Doc[];
+    const docs = rowsToDocs(
+      "creator_portfolios",
+      rowsOf(
+        await db()
+          .from("creator_portfolios")
+          .select("*")
+          .eq("creator_id", auth.userId)
+          .order("created_at", { ascending: false })
+          .limit(PAGE_LIMIT)
+      )
+    );
     // platform/niche/views sengaja tidak diisi — tidak ada kolomnya di skema.
     const data: CreatorPortfolioItem[] = docs.map((d) => ({
       id: str(d.$id),
@@ -617,22 +627,17 @@ export async function getCreatorRateCardPackagesFromAppwrite(): Promise<
   const auth = await requireUserId<CreatorRateCardPackage[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const cards = await databases.listDocuments(DB, COLLECTIONS.rateCards, [
-      Query.equal("creatorId", auth.userId),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    const cardDocs = cards.documents as unknown as Doc[];
+    const cardDocs = rowsToDocs(
+      "rate_cards",
+      rowsOf(await db().from("rate_cards").select("*").eq("creator_id", auth.userId).limit(PAGE_LIMIT))
+    );
     if (cardDocs.length === 0) return { success: true, data: [] };
 
     // Status ada di parent `rate_cards`, paketnya di `rate_card_packages`.
     const statusByCard = new Map(
       cardDocs.map((c) => [str(c.$id), str(c.status) as RateCardStatus])
     );
-    const packages = await listByIds(
-      COLLECTIONS.rateCardPackages,
-      "rateCardId",
-      Array.from(statusByCard.keys())
-    );
+    const packages = await listByIds("rate_card_packages", "rate_card_id", Array.from(statusByCard.keys()));
 
     const data: CreatorRateCardPackage[] = packages.map((p) => ({
       id: str(p.$id),
@@ -661,15 +666,15 @@ export async function getCreatorTransactionsFromAppwrite(): Promise<ServiceResul
   const auth = await requireUserId<CreatorTransaction[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.transactions, [
-      Query.equal("userId", auth.userId),
-      Query.orderDesc("$createdAt"),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    return {
-      success: true,
-      data: (res.documents as unknown as Doc[]).map(mapTransaction),
-    };
+    const rows = rowsOf(
+      await db()
+        .from("transactions")
+        .select("*")
+        .eq("user_id", auth.userId)
+        .order("created_at", { ascending: false })
+        .limit(PAGE_LIMIT)
+    );
+    return { success: true, data: rowsToDocs("transactions", rows).map(mapTransaction) };
   } catch (err) {
     return failFromError<CreatorTransaction[]>(err, []);
   }
@@ -679,34 +684,27 @@ export async function getCreatorActivitiesFromAppwrite(): Promise<ServiceResult<
   const auth = await requireUserId<CreatorActivity[]>([]);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.notifications, [
-      Query.equal("userId", auth.userId),
-      Query.orderDesc("$createdAt"),
-      Query.limit(PAGE_LIMIT),
-    ]);
-    return {
-      success: true,
-      data: (res.documents as unknown as Doc[]).map(mapActivity),
-    };
+    const rows = rowsOf(
+      await db()
+        .from("notifications")
+        .select("*")
+        .eq("user_id", auth.userId)
+        .order("created_at", { ascending: false })
+        .limit(PAGE_LIMIT)
+    );
+    return { success: true, data: rowsToDocs("notifications", rows).map(mapActivity) };
   } catch (err) {
     return failFromError<CreatorActivity[]>(err, []);
   }
 }
 
-// ── rate card CRUD (Sprint 3) ─────────────────────────────────────────────────
+// ── rate card CRUD (Sprint 3 → Fase 6: Route Handler) ────────────────────────
 //
 // Model 1 rate_cards per paket UI (1:1): status ada di parent, toggle per paket
 // jalan tanpa restrukturisasi, dan update TIDAK pernah delete-recreate sibling
-// (menghindari bug creator.service.ts yang mengorphankan orders.packageId).
-
-const RC_MAX_PACKAGES = 3;
-const RC_ACTIVE_ORDER_STATUSES = [
-  "pending_payment",
-  "escrow",
-  "in_progress",
-  "revision",
-  "approved",
-];
+// (orders.package_id stabil). Semua tulis lewat `/api/rate-cards/**`; parent +
+// paket dibuat/diubah/dihapus atomik di RPC 0020 (batas 3 paket, tolak hapus
+// bila ada order berjalan — dulu dicek dari browser).
 
 export type RateCardPackageWriteInput = {
   name: string;
@@ -719,103 +717,14 @@ export type RateCardPackageWriteInput = {
   published: boolean;
 };
 
-const mapRcPackage = (child: Doc, status: RateCardStatus): CreatorRateCardPackage => ({
-  id: str(child.$id),
-  rateCardId: str(child.rateCardId),
-  name: str(child.name),
-  description: str(child.description),
-  price: num(child.price),
-  deliverable: str(child.output),
-  estimatedDays: num(child.deliveryDays),
-  status,
-  revisionCount: num(child.revisionLimit),
-});
-
-/** Baca parent rate_cards milik user; forbidden bila bukan miliknya. */
-async function requireOwnedRateCard(
-  rateCardId: string,
-  userId: string
-): Promise<{ ok: true; doc: Doc } | { ok: false; result: ServiceResult<never> }> {
-  const res = await databases.listDocuments(DB, COLLECTIONS.rateCards, [
-    Query.equal("$id", rateCardId),
-    Query.equal("creatorId", userId),
-    Query.limit(1),
-  ]);
-  const doc = res.documents[0] as unknown as Doc | undefined;
-  if (!doc) {
-    return {
-      ok: false,
-      result: fail("Paket tidak ditemukan atau bukan milik Anda.", "forbidden", null as never),
-    };
-  }
-  return { ok: true, doc };
-}
-
 export async function createCreatorRateCardPackageInAppwrite(
   input: RateCardPackageWriteInput
 ): Promise<ServiceResult<CreatorRateCardPackage>> {
   const empty = null as unknown as CreatorRateCardPackage;
   const auth = await requireUserId<CreatorRateCardPackage>(empty);
   if (!auth.ok) return auth.result;
-  const uid = auth.userId;
-  const perms = [
-    Permission.read(Role.any()),
-    Permission.update(Role.user(uid)),
-    Permission.delete(Role.user(uid)),
-  ];
-  const status: RateCardStatus = input.published ? "published" : "draft";
-
   try {
-    const existing = await databases.listDocuments(DB, COLLECTIONS.rateCards, [
-      Query.equal("creatorId", uid),
-      Query.limit(RC_MAX_PACKAGES + 1),
-    ]);
-    if (existing.total >= RC_MAX_PACKAGES) {
-      return failValidation("Maksimal 3 paket. Hapus satu paket dulu.", empty);
-    }
-
-    const parent = (await databases.createDocument(
-      DB,
-      COLLECTIONS.rateCards,
-      ID.unique(),
-      {
-        creatorId: uid,
-        title: input.name.trim(),
-        description: input.description.trim(),
-        status,
-        createdAt: new Date().toISOString(),
-      },
-      perms
-    )) as unknown as Doc;
-
-    let child: Doc;
-    try {
-      child = (await databases.createDocument(
-        DB,
-        COLLECTIONS.rateCardPackages,
-        ID.unique(),
-        {
-          rateCardId: str(parent.$id),
-          name: input.name.trim(),
-          description: input.description.trim(),
-          output: input.output.trim(),
-          deliveryDays: input.deliveryDays,
-          price: input.price,
-          revisionLimit: input.revisionLimit,
-        },
-        perms
-      )) as unknown as Doc;
-    } catch (childErr) {
-      // Rate card tanpa paket akan jadi hantu di direktori UMKM — buang parent.
-      try {
-        await databases.deleteDocument(DB, COLLECTIONS.rateCards, str(parent.$id));
-      } catch {
-        /* biarkan — sudah dilaporkan lewat error di bawah */
-      }
-      return failFromWriteError<CreatorRateCardPackage>(childErr, empty);
-    }
-
-    return ok(mapRcPackage(child, status));
+    return ok(await callApi<CreatorRateCardPackage>("createRateCard", input));
   } catch (err) {
     return failFromWriteError<CreatorRateCardPackage>(err, empty);
   }
@@ -828,35 +737,14 @@ export async function updateCreatorRateCardPackageInAppwrite(
   const empty = null as unknown as CreatorRateCardPackage;
   const auth = await requireUserId<CreatorRateCardPackage>(empty);
   if (!auth.ok) return auth.result;
-
   try {
-    const owned = await requireOwnedRateCard(pkg.rateCardId, auth.userId);
-    if (!owned.ok) return owned.result as ServiceResult<CreatorRateCardPackage>;
-
-    const status: RateCardStatus = input.published ? "published" : "draft";
-
-    // Update baris anak in-place (JANGAN delete-recreate — orders.packageId stabil).
-    const child = (await databases.updateDocument(
-      DB,
-      COLLECTIONS.rateCardPackages,
-      pkg.id,
-      {
-        name: input.name.trim(),
-        description: input.description.trim(),
-        output: input.output.trim(),
-        deliveryDays: input.deliveryDays,
-        price: input.price,
-        revisionLimit: input.revisionLimit,
-      }
-    )) as unknown as Doc;
-
-    // Mirror title + status ke parent.
-    await databases.updateDocument(DB, COLLECTIONS.rateCards, pkg.rateCardId, {
-      title: input.name.trim(),
-      status,
-    });
-
-    return ok(mapRcPackage(child, status));
+    return ok(
+      await callApi<CreatorRateCardPackage>("updateRateCardPackage", {
+        ...input,
+        rateCardId: pkg.rateCardId,
+        packageId: pkg.id,
+      })
+    );
   } catch (err) {
     return failFromWriteError<CreatorRateCardPackage>(err, empty);
   }
@@ -869,18 +757,14 @@ export async function setCreatorRateCardPackageStatusInAppwrite(
   const empty = null as unknown as CreatorRateCardPackage;
   const auth = await requireUserId<CreatorRateCardPackage>(empty);
   if (!auth.ok) return auth.result;
-
   try {
-    const owned = await requireOwnedRateCard(pkg.rateCardId, auth.userId);
-    if (!owned.ok) return owned.result as ServiceResult<CreatorRateCardPackage>;
-
-    await databases.updateDocument(DB, COLLECTIONS.rateCards, pkg.rateCardId, { status });
-    const child = (await databases.getDocument(
-      DB,
-      COLLECTIONS.rateCardPackages,
-      pkg.id
-    )) as unknown as Doc;
-    return ok(mapRcPackage(child, status));
+    return ok(
+      await callApi<CreatorRateCardPackage>("updateRateCard", {
+        rateCardId: pkg.rateCardId,
+        packageId: pkg.id,
+        status,
+      })
+    );
   } catch (err) {
     return failFromWriteError<CreatorRateCardPackage>(err, empty);
   }
@@ -892,49 +776,20 @@ export async function deleteCreatorRateCardPackageInAppwrite(pkg: {
 }): Promise<ServiceResult<null>> {
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
-
   try {
-    const owned = await requireOwnedRateCard(pkg.rateCardId, auth.userId);
-    if (!owned.ok) return owned.result as ServiceResult<null>;
-
-    // Tolak hapus bila paket terpakai order berjalan.
-    const orders = await databases.listDocuments(DB, COLLECTIONS.orders, [
-      Query.equal("packageId", pkg.id),
-      Query.equal("status", RC_ACTIVE_ORDER_STATUSES),
-      Query.limit(1),
-    ]);
-    if (orders.total > 0) {
-      return failValidation(
-        "Paket tidak bisa dihapus karena masih ada order berjalan. Jadikan Draft saja.",
-        null
-      );
-    }
-
-    await databases.deleteDocument(DB, COLLECTIONS.rateCardPackages, pkg.id);
-    await databases.deleteDocument(DB, COLLECTIONS.rateCards, pkg.rateCardId);
+    // Model 1:1 — hapus seluruh rate card (paket ikut). 409 bila ada order berjalan.
+    await callApi("deleteRateCard", { rateCardId: pkg.rateCardId });
     return ok(null);
   } catch (err) {
-    // Baris yang dibuat sebelum fitur ini aktif tidak punya row-perm delete.
-    const code = (err as { code?: number })?.code;
-    if (code === 401 || code === 403) {
-      return fail(
-        "Paket ini tidak bisa dihapus dari aplikasi karena dibuat sebelum fitur ini aktif. Jadikan Draft saja agar tidak tampil di marketplace.",
-        "forbidden",
-        null
-      );
-    }
     return failFromWriteError<null>(err, null);
   }
 }
 
-// ── profil kreator (Sprint 3) ────────────────────────────────────────────────
+// ── profil kreator (Sprint 3 → Fase 6: PATCH /api/profile) ───────────────────
 
 /**
- * Kolom `creator_profiles` yang boleh dikirim ke Function `update-profile`.
- * Menambah `niche` dibanding allow-list user.service.ts:270 — kolomnya ada dan
- * UI mengeditnya (temuan handoff Sprint 3).
- * `isProfileCompleted` TIDAK ada — flag hanya dihitung server-side
- * (evaluasi baca profil + `creator_social_accounts` TikTok).
+ * Kolom `creator_profiles` yang boleh dikirim ke `PATCH /api/profile`.
+ * `isProfileCompleted` TIDAK ada — flag hanya dihitung server-side.
  */
 const CREATOR_PROFILE_WRITABLE = [
   "displayName",
@@ -950,9 +805,8 @@ export type CreatorProfileWriteInput = Partial<
 >;
 
 /**
- * Update profil kreator lewat Function `update-profile` lalu baca ulang DTO
+ * Update profil kreator lewat `PATCH /api/profile` lalu baca ulang DTO
  * gabungan agar UI mendapat bentuk CreatorProfile yang sama seperti saat load.
- * Flag `isProfileCompleted` dihitung server-side (never downgrade).
  */
 export async function updateCreatorProfileInAppwrite(
   input: CreatorProfileWriteInput
@@ -971,50 +825,42 @@ export async function updateCreatorProfileInAppwrite(
   }
 
   try {
-    await executeFunction(FUNCTION_IDS.updateProfile, payload);
+    await callApi("updateProfile", payload);
     return getCreatorProfileFromAppwrite();
   } catch (err) {
     return failFromWriteError<CreatorProfile>(err, empty);
   }
 }
 
-/** Unggah avatar ke bucket `avatars` (client-writable) dan kembalikan URL-nya. */
+/** Unggah ke bucket publik Supabase (folder milik sendiri) dan kembalikan URL publiknya. */
+async function uploadToPublicBucket(target: PublicBucket, file: File): Promise<ServiceResult<string>> {
+  const auth = await requireUserId<string>("");
+  if (!auth.ok) return auth.result;
+  try {
+    const uploaded = await uploadPublicFile(target, file, auth.userId);
+    return ok(uploaded.url);
+  } catch (err) {
+    if (err instanceof FileRuleError) return failValidation(err.message, "");
+    return failFromWriteError<string>(err, "");
+  }
+}
+
+/** Unggah avatar ke bucket `avatars` dan kembalikan URL-nya. */
 export async function uploadCreatorAvatarInAppwrite(file: File): Promise<ServiceResult<string>> {
-  const auth = await requireUserId<string>("");
-  if (!auth.ok) return auth.result;
-  try {
-    const uploaded = await uploadPublicFile("avatars", file, auth.userId);
-    return ok(uploaded.url);
-  } catch (err) {
-    if (err instanceof FileRuleError) return failValidation(err.message, "");
-    return failFromWriteError<string>(err, "");
-  }
+  return uploadToPublicBucket("avatars", file);
 }
 
-/** Unggah banner ke bucket `creatorBanners` (client-writable) dan kembalikan URL-nya. */
+/** Unggah banner ke bucket `creator-banners` dan kembalikan URL-nya. */
 export async function uploadCreatorBannerInAppwrite(file: File): Promise<ServiceResult<string>> {
-  const auth = await requireUserId<string>("");
-  if (!auth.ok) return auth.result;
-  try {
-    const uploaded = await uploadPublicFile("creatorBanners", file, auth.userId);
-    return ok(uploaded.url);
-  } catch (err) {
-    if (err instanceof FileRuleError) return failValidation(err.message, "");
-    return failFromWriteError<string>(err, "");
-  }
+  return uploadToPublicBucket("creatorBanners", file);
 }
 
-// ── akun sosial kreator (Sprint 3) ───────────────────────────────────────────
+// ── akun sosial kreator (Sprint 3 → Fase 6: PUT /api/creator/social-accounts) ─
 
 /**
- * Upsert akun sosial. `creatorId` ditulis = userId (BUKAN $id dokumen profil):
- * get-creator-profile query Query.equal("creatorId", userId), sedangkan
- * user.service.ts:306 menulis $id profil sehingga barisnya tak pernah terbaca.
- * Kami standardisasi ke userId — backend harus pilih satu & backfill (handoff).
- * Tak ada unique index, jadi list dulu supaya tidak duplikat.
- *
- * `followers` adalah input manual kreator (tidak ada API platform yang dipakai).
- * Opsional: kalau tidak dikirim, nilai lama di dokumen dibiarkan apa adanya.
+ * Upsert akun sosial pada unique `(creator_id, platform)` di server.
+ * `followers` adalah input manual kreator. Opsional: kalau tidak dikirim, nilai
+ * lama dibiarkan apa adanya.
  */
 export async function upsertCreatorSocialAccountInAppwrite(input: {
   platform: "tiktok";
@@ -1023,46 +869,24 @@ export async function upsertCreatorSocialAccountInAppwrite(input: {
 }): Promise<ServiceResult<null>> {
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
-  const uid = auth.userId;
 
   if (input.followers !== undefined && (!Number.isInteger(input.followers) || input.followers < 0)) {
     return failValidation("Jumlah followers harus angka bulat 0 atau lebih.", null);
   }
 
-  const followersPatch = input.followers !== undefined ? { followers: input.followers } : {};
-
   try {
-    const existing = await databases.listDocuments(DB, COLLECTIONS.creatorSocialAccounts, [
-      Query.equal("creatorId", uid),
-      Query.equal("platform", input.platform),
-      Query.limit(1),
-    ]);
-    const doc = existing.documents[0] as unknown as Doc | undefined;
-    if (doc) {
-      await databases.updateDocument(DB, COLLECTIONS.creatorSocialAccounts, str(doc.$id), {
-        username: input.username,
-        ...followersPatch,
-      });
-    } else {
-      await databases.createDocument(
-        DB,
-        COLLECTIONS.creatorSocialAccounts,
-        ID.unique(),
-        { creatorId: uid, platform: input.platform, username: input.username, ...followersPatch },
-        [
-          Permission.read(Role.any()),
-          Permission.update(Role.user(uid)),
-          Permission.delete(Role.user(uid)),
-        ]
-      );
-    }
+    await callApi("upsertSocialAccount", {
+      platform: input.platform,
+      username: input.username,
+      ...(input.followers !== undefined ? { followers: input.followers } : {}),
+    });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, null);
   }
 }
 
-// ── portofolio kreator (Sprint 3) ────────────────────────────────────────────
+// ── portofolio kreator (Sprint 3 → Fase 6: /api/creator/portfolios) ─────────
 
 export type CreatorPortfolioWriteInput = {
   title: string;
@@ -1071,41 +895,14 @@ export type CreatorPortfolioWriteInput = {
   thumbnailUrl?: string;
 };
 
-/** Sama seperti mapper baca di getCreatorPortfolioFromAppwrite (view-model `url`). */
-const mapPortfolioDoc = (d: Doc): CreatorPortfolioItem => ({
-  id: str(d.$id),
-  title: str(d.title),
-  url: str(d.portfolioUrl),
-  description: str(d.description),
-  thumbnailUrl: orUndefined(str(d.thumbnailUrl)),
-});
-
 export async function createCreatorPortfolioInAppwrite(
   input: CreatorPortfolioWriteInput
 ): Promise<ServiceResult<CreatorPortfolioItem>> {
   const empty = null as unknown as CreatorPortfolioItem;
   const auth = await requireUserId<CreatorPortfolioItem>(empty);
   if (!auth.ok) return auth.result;
-  const uid = auth.userId;
   try {
-    const doc = await databases.createDocument(
-      DB,
-      COLLECTIONS.creatorPortfolios,
-      ID.unique(),
-      {
-        creatorId: uid,
-        title: input.title.trim(),
-        description: input.description?.trim() ?? "",
-        thumbnailUrl: input.thumbnailUrl ?? "",
-        portfolioUrl: input.portfolioUrl.trim(),
-      },
-      [
-        Permission.read(Role.any()),
-        Permission.update(Role.user(uid)),
-        Permission.delete(Role.user(uid)),
-      ]
-    );
-    return ok(mapPortfolioDoc(doc as unknown as Doc));
+    return ok(await callApi<CreatorPortfolioItem>("createPortfolio", input));
   } catch (err) {
     return failFromWriteError<CreatorPortfolioItem>(err, empty);
   }
@@ -1119,13 +916,7 @@ export async function updateCreatorPortfolioInAppwrite(
   const auth = await requireUserId<CreatorPortfolioItem>(empty);
   if (!auth.ok) return auth.result;
   try {
-    const doc = await databases.updateDocument(DB, COLLECTIONS.creatorPortfolios, id, {
-      title: input.title.trim(),
-      description: input.description?.trim() ?? "",
-      thumbnailUrl: input.thumbnailUrl ?? "",
-      portfolioUrl: input.portfolioUrl.trim(),
-    });
-    return ok(mapPortfolioDoc(doc as unknown as Doc));
+    return ok(await callApi<CreatorPortfolioItem>("updatePortfolio", { ...input, portfolioId: id }));
   } catch (err) {
     return failFromWriteError<CreatorPortfolioItem>(err, empty);
   }
@@ -1135,17 +926,9 @@ export async function deleteCreatorPortfolioInAppwrite(id: string): Promise<Serv
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
   try {
-    await databases.deleteDocument(DB, COLLECTIONS.creatorPortfolios, id);
+    await callApi("deletePortfolio", { portfolioId: id });
     return ok(null);
   } catch (err) {
-    const code = (err as { code?: number })?.code;
-    if (code === 401 || code === 403) {
-      return fail(
-        "Item ini tidak bisa dihapus dari aplikasi karena dibuat sebelum fitur ini aktif; hubungi support.",
-        "forbidden",
-        null
-      );
-    }
     return failFromWriteError<null>(err, null);
   }
 }
@@ -1154,15 +937,7 @@ export async function deleteCreatorPortfolioInAppwrite(id: string): Promise<Serv
 export async function uploadCreatorPortfolioThumbnailInAppwrite(
   file: File
 ): Promise<ServiceResult<string>> {
-  const auth = await requireUserId<string>("");
-  if (!auth.ok) return auth.result;
-  try {
-    const uploaded = await uploadPublicFile("portfolios", file, auth.userId);
-    return ok(uploaded.url);
-  } catch (err) {
-    if (err instanceof FileRuleError) return failValidation(err.message, "");
-    return failFromWriteError<string>(err, "");
-  }
+  return uploadToPublicBucket("portfolios", file);
 }
 
 // ── penarikan saldo (Sprint 3) ───────────────────────────────────────────────
@@ -1187,9 +962,9 @@ export type WithdrawalReceipt = {
 };
 
 /**
- * Ajukan penarikan lewat Function `request-withdrawal`.
- * WAJIB lewat Function: `wallets` & `transactions` punya $permissions kosong,
- * jadi klien tak bisa mendebit saldo sendiri.
+ * Ajukan penarikan lewat `POST /api/withdrawals` (RPC `request_withdrawal`).
+ * Saldo didebit di server dalam satu transaksi bersama baris withdrawal dan
+ * ledger; browser tidak pernah menyentuh `wallets`/`transactions`.
  */
 export async function requestWithdrawalInAppwrite(
   input: WithdrawRequestInput
@@ -1198,117 +973,35 @@ export async function requestWithdrawalInAppwrite(
   const auth = await requireUserId<WithdrawalReceipt>(empty);
   if (!auth.ok) return auth.result;
   try {
-    const res = await executeFunction<WithdrawalReceipt>(FUNCTION_IDS.requestWithdrawal, input);
+    const res = await callApi<WithdrawalReceipt>("requestWithdrawal", input);
     return ok(res);
   } catch (err) {
     return failFromWriteError<WithdrawalReceipt>(err, empty);
   }
 }
 
-// ── Alur A: klaim campaign & kirim bukti (Sprint 4) ──────────────────────────
+// ── Alur A: klaim campaign & kirim bukti ─────────────────────────────────────
 //
-// `claimCampaign` masih membuat baris claim langsung dari klien; event
-// `campaign-claimed` menangani counter/notifikasi setelahnya.
-//
-// `campaign-claimed` SEKARANG menambah `totalClaims` secara atomik. Klien hanya
-// membuat baris claim — counter adalah tanggung jawab Function. Sweep basi
-// sisi klien juga dihapus: slot dikembalikan oleh `expire-stale-claims` (cron
-// per jam) dan oleh `campaign-claimed` sendiri saat kuota terlampaui.
+// Fase 7: klaim, kirim bukti, dan batal klaim lewat Route Handler + RPC
+// (0022_campaign_flow.sql). Server yang mengecek status/dana/kuota/profil dan
+// mengubah `total_claims` dalam satu transaksi — event `campaign-claimed` dan
+// sweep klien sudah tidak ada. Slot basi dikembalikan job pg_cron
+// `expire-stale-claims`.
 
-/**
- * Klaim campaign aktif.
- *
- * Mirror 00_BACKEND/src/services/claim.service.ts:83-160 dengan dua
- * penyimpangan yang disengaja:
- *
- * 1. **`isProfileCompleted` dibaca dari `creator_profiles`, bukan `users`.**
- *    Backend membacanya dari `users` (claim.service.ts:91) padahal koleksi itu
- *    hanya punya kolom userId/role/status/email/phone/createdAt — `users` tidak
- *    pernah punya `isProfileCompleted`. Kolomnya ada di `creator_profiles`.
- *    Sudah dilaporkan ke backend.
- * 2. **Permission.delete tetap dipasang untuk kompatibilitas baris lama/UI.**
- *    Unclaim runtime sekarang lewat Function trusted; browser tidak lagi
- *    menghapus claim atau memutasi totalClaims.
- */
+/** Klaim campaign aktif. Profil kreator wajib lengkap (dicek di RPC). */
+// Fase 7: klaim lewat Route Handler + RPC `claim_campaign` (lock campaign, cek
+// status/dana/kuota/profil, +total_claims, notifikasi UMKM — satu transaksi).
 export async function claimCampaignInAppwrite(
   campaignId: string
 ): Promise<ServiceResult<string>> {
   const auth = await requireUserId<string>("");
   if (!auth.ok) return auth.result;
   try {
-    const campaign = (await databases.getDocument(
-      DB,
-      COLLECTIONS.campaigns,
-      campaignId
-    )) as unknown as Doc;
-
-    if (str(campaign.status) !== "active") {
-      return failValidation("Campaign ini sudah tidak aktif.", "");
+    const res = await callApi<{ claimId?: unknown }>("claimCampaign", { campaignId });
+    if (typeof res?.claimId !== "string" || !res.claimId) {
+      return fail("Respons klaim campaign tidak valid.", "server", "");
     }
-
-    const profileRes = await databases.listDocuments(DB, COLLECTIONS.creatorProfiles, [
-      Query.equal("userId", auth.userId),
-      Query.limit(1),
-    ]);
-    const profile = profileRes.documents[0] as unknown as Doc | undefined;
-    if (!profile || !profile.isProfileCompleted) {
-      return failValidation(
-        "Lengkapi profil kreator dulu sebelum mengambil pekerjaan.",
-        ""
-      );
-    }
-
-    // Guard cepat berbasis bacaan — mungkin basi (counter diperbarui oleh
-    // `campaign-claimed` async, ~0,5–3 detik setelah createDocument). Tetap
-    // berguna sebagai penolakan dini untuk kasus yang jelas-jelas penuh.
-    // Penegakan final ada di `campaign-claimed` yang memakai incrementColumn
-    // dengan `max: claimLimit` — server yang benar-benar menolak bila sudah penuh.
-    if (num(campaign.totalClaims) >= num(campaign.claimLimit)) {
-      return failValidation("Kuota kreator untuk campaign ini sudah penuh.", "");
-    }
-
-    // Claim expired adalah riwayat, bukan claim aktif. Selaras dengan backend
-    // claim.service.ts: klaim non-expired tetap menghalangi duplikasi.
-    const existing = await databases.listDocuments(DB, COLLECTIONS.claims, [
-      Query.equal("campaignId", campaignId),
-      Query.equal("creatorId", auth.userId),
-      Query.notEqual("status", "expired"),
-      Query.limit(1),
-    ]);
-    if (existing.documents.length > 0) {
-      return failValidation("Kamu sudah pernah mengambil campaign ini.", "");
-    }
-
-    const claim = await databases.createDocument(
-      DB,
-      COLLECTIONS.claims,
-      ID.unique(),
-      {
-        campaignId,
-        creatorId: auth.userId,
-        status: "claimed",
-        claimedAt: new Date().toISOString(),
-      },
-      // HANYA role diri sendiri. Appwrite menolak klien yang memasang permission
-      // untuk user lain ("Permissions must be one of: (any, users, user:<diri
-      // sendiri>, ...)"), jadi dua baris untuk UMKM yang sempat ada di sini
-      // membuat klaim campaign gagal total — bukan sekadar tidak berefek.
-      //
-      // UMKM tetap bisa membaca klaim ini lewat `read("any")` yang masih
-      // terpasang di level koleksi `campaign_claims`, dan update statusnya
-      // dikerjakan Function `review-submission` dengan API key.
-      [
-        Permission.read(Role.user(auth.userId)),
-        Permission.update(Role.user(auth.userId)),
-        Permission.delete(Role.user(auth.userId)),
-      ]
-    );
-
-    // `campaign-claimed` event Function adalah satu-satunya authority +1.
-    // createDocument sukses belum berarti claim permanen: event asinkron dapat
-    // mengubahnya menjadi expired bila kuota ternyata sudah penuh.
-
-    return ok(claim.$id);
+    return ok(res.claimId);
   } catch (err) {
     return failFromWriteError<string>(err, "");
   }
@@ -1319,46 +1012,27 @@ export type SubmitProofInput = {
   campaignId: string;
   postUrl: string;
   caption?: string;
-  /** Platform konten — diteruskan ke Appwrite supaya ai-fraud-precheck
-   *  membandingkan hostname URL dengan platform yang benar, bukan selalu "tiktok". */
+  /** Platform konten — fraud precheck membandingkan hostname URL dengan
+   *  platform ini, bukan selalu "tiktok". */
   platform: "tiktok" | "instagram";
 };
 
-/**
- * Kirim bukti konten untuk claim yang sedang dikerjakan.
- *
- * Jalur ini sekarang lewat Function `submit-campaign-proof`, bukan direct
- * `createDocument`, agar browser tidak lagi tergantung shape schema Appwrite
- * live (`creatorId` vs `creator_id`, dst.) dan backend menjadi satu-satunya
- * titik translasi kontrak.
- */
+/** Kirim bukti konten untuk claim yang sedang dikerjakan. */
+// Fase 7: kirim bukti lewat Route Handler + RPC `submit_campaign_proof`
+// (kepemilikan & status klaim dicek server; fraud precheck jalan via after()).
 export async function submitProofInAppwrite(
   input: SubmitProofInput
 ): Promise<ServiceResult<null>> {
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
   try {
-    const res = await databases.listDocuments(DB, COLLECTIONS.claims, [
-      Query.equal("$id", input.claimId),
-      Query.equal("creatorId", auth.userId),
-      Query.limit(1),
-    ]);
-    const claim = res.documents[0] as unknown as Doc | undefined;
-    if (!claim) return fail("Pekerjaan tidak ditemukan.", "not_found", null);
-
-    if (str(claim.status) !== "claimed") {
-      return failValidation(
-        "Bukti untuk pekerjaan ini sudah pernah dikirim.",
-        null
-      );
-    }
-
-    if (str(claim.campaignId) !== input.campaignId) {
-      return failValidation("Claim tidak cocok dengan campaign yang dipilih.", null);
-    }
-
-    await executeFunction(FUNCTION_IDS.submitCampaignProof, input);
-
+    await callApi("submitCampaignProof", {
+      campaignId: input.campaignId,
+      claimId: input.claimId,
+      platform: input.platform,
+      postUrl: input.postUrl,
+      ...(input.caption ? { caption: input.caption } : {}),
+    });
     return ok(null);
   } catch (err) {
     return failFromWriteError<null>(err, null);
@@ -1376,18 +1050,30 @@ export async function submitProofInAppwrite(
  * mengambil campaign yang sama lagi, karena cek duplikat di `claimCampaign`
  * menolak berdasarkan keberadaan baris tanpa memfilter status.
  *
- * Runtime unclaim dikerjakan `unclaim-campaign` Function. Function memverifikasi
- * caller/owner/status, menghapus baris, lalu menurunkan counter atomik. Bila
- * counter gagal, Function berusaha memulihkan claim dan tidak membalas sukses.
+ * Fase 7: RPC `unclaim_campaign` memverifikasi pemilik/status, menghapus baris,
+ * dan mengembalikan slot dalam satu transaksi.
  */
+// Fase 7: batal klaim lewat Route Handler + RPC `unclaim_campaign` (hapus +
+// kembalikan slot dalam satu transaksi). campaignId dibaca dulu lewat RLS
+// (kreator boleh membaca klaim miliknya) karena path route memerlukannya.
 export async function unclaimCampaignInAppwrite(claimId: string): Promise<ServiceResult<null>> {
   const auth = await requireUserId<null>(null);
   if (!auth.ok) return auth.result;
   try {
-    const result = await executeFunction<{ success?: unknown; claimId?: unknown }>(
-      FUNCTION_IDS.unclaimCampaign,
-      { claimId },
-    );
+    const { data, error } = await createClient()
+      .from("campaign_claims")
+      .select("campaign_id")
+      .eq("id", claimId)
+      .eq("creator_id", auth.userId)
+      .maybeSingle();
+    if (error) throw error;
+    const campaignId = typeof data?.campaign_id === "string" ? data.campaign_id : "";
+    if (!campaignId) return fail("Claim tidak ditemukan.", "not_found", null);
+
+    const result = await callApi<{ success?: unknown; claimId?: unknown }>("unclaimCampaign", {
+      campaignId,
+      claimId,
+    });
     if (result?.success !== true || typeof result.claimId !== "string") {
       return fail("Respons pembatalan claim tidak valid.", "server", null);
     }
