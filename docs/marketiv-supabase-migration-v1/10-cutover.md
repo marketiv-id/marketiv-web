@@ -103,26 +103,26 @@ Kuota project aktif Free = 2 (staging + prod). Jangan membuat project ketiga.
 
 ## 4. Status gladi (diisi dari progress/fase-09.md)
 
-Semua sel `TBD-GLADI` diisi dari `progress/fase-09.md` (gladi 1 di staging dengan salinan data prod terbaru, gladi 2 dari kondisi kosong). Kolom "Cutover aktual" diisi ENGINEER pada T0 di `progress/fase-10.md`.
+Sel skrip diisi dari gladi STAGING nyata 2026-12-18 (sumber: backup prod 2026-10-31 via `import-backup`; gladi 1 = DB staging dikosongkan lalu alur penuh; gladi 2 = kosongkan ulang dan alur penuh; kedua-duanya reconcile GO). Subtotal skrip (tanpa export Appwrite, freeze, DNS, smoke, waktu manusia): gladi 1 ≈ 53,5 dtk, gladi 2 ≈ 51,7 dtk; `reset-target` ≈ 30–36 dtk (hanya gladi). Sel `TBD-GLADI` yang tersisa = langkah yang butuh Appwrite prod/DNS/manusia dan HARUS diukur pada gladi berikutnya. Data backup kecil (14 user, 13 file); data prod hidup bisa lebih besar, jadi ukur ulang dengan export baru. Kolom "Cutover aktual" diisi ENGINEER pada T0 di `progress/fase-10.md`.
 
 | Langkah | Aktivitas | Gladi 1 (menit) | Gladi 2 (menit) | Cutover aktual (menit) |
 |---|---|---|---|---|
 | 26-27 | Freeze Appwrite + verifikasi | TBD-GLADI | TBD-GLADI | |
 | 28-29 | DNS + sertifikat + verifikasi maintenance | TBD-GLADI | TBD-GLADI | |
 | 30 | Matikan cron | TBD-GLADI | TBD-GLADI | |
-| 31 | `export-appwrite` | TBD-GLADI | TBD-GLADI | |
+| 31 | `export-appwrite` | TBD-GLADI (gladi memakai `import-backup`, 0,3 dtk; BUKAN export Appwrite asli) | TBD-GLADI (idem, 0,3 dtk) | |
 | 32 | `export-storage` | TBD-GLADI | TBD-GLADI | |
-| 33 | `import-users` | TBD-GLADI | TBD-GLADI | |
-| 34 | `transform-load` | TBD-GLADI | TBD-GLADI | |
-| 35 | `copy-storage --phase upload` | TBD-GLADI | TBD-GLADI | |
-| 36 | `copy-storage --phase rewrite` | TBD-GLADI | TBD-GLADI | |
-| 37 | `reconcile` + keputusan | TBD-GLADI | TBD-GLADI | |
+| 33 | `import-users` | 4,3 dtk | 4,7 dtk | |
+| 34 | `transform-load` | 18,7 dtk | 17,4 dtk | |
+| 35 | `copy-storage --phase upload` | (digabung dengan 36) | (digabung dengan 36) | |
+| 36 | `copy-storage --phase rewrite` | 16,2 dtk (upload+rewrite, `--phase all`) | 16,6 dtk | |
+| 37 | `reconcile` + keputusan | 14,3 dtk (skrip; keputusan = waktu manusia TBD) | 13,0 dtk | |
 | 38-41 | Verifikasi pasca-load, backup, cron, Midtrans | TBD-GLADI | TBD-GLADI | |
 | 42-43 | Smoke test + keputusan | TBD-GLADI | TBD-GLADI | |
 | 44-45 | Lepas maintenance + DNS admin | TBD-GLADI | TBD-GLADI | |
 | **G_k** | **Total jam-dinding gladi ke-k** (dari langkah 26 sampai keputusan GO langkah 43, termasuk waktu manusia) | TBD-GLADI | TBD-GLADI | |
 | Rollback A | Waktu balik (DNS + unfreeze + verifikasi), dari uji atau perhitungan TTL | TBD-GLADI | | |
-| Tanggal / run-id | | TBD-GLADI | TBD-GLADI | |
+| Tanggal / run-id | | 2026-12-18 `20261218T005251Z-rehearsal1-staging` | 2026-12-18 `20261218T005804Z-rehearsal2-staging` | |
 
 **Rumus jendela maintenance:**
 

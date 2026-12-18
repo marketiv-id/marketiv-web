@@ -34,6 +34,7 @@ Exit code: `0` sukses · `1` selesai tapi ada reject/selisih (reconcile 1 = **NO
 | 4 | `copy-storage.ts --phase upload\|rewrite\|all` | Upload ke `{bucket}/{user_uuid}/{legacy_file_id}.{ext}`; tulis ulang kolom URL; peta `user_files.storage_file_id` / `deliverables.file_id`. Butuh env `APP_ORIGIN` untuk URL privat. |
 | 5 | `reconcile.ts [--fail-on-warn] [--cutover]` | Laporan `reports/reconcile-<ISO>.{md,json}`; satu selisih = NO-GO. |
 | – | `reset-target.ts --yes-wipe` | Kosongkan target gladi (staging/local) tanpa menyentuh skema/bucket/cron. Dilarang untuk non-staging. JANGAN `supabase db reset --linked`. |
+| – | `login-hash-check.ts --target staging --confirm-ref <ref>` | Uji login hash Argon2id KEDUA varian prod di GoTrue asli dengan akun sintetis (dibersihkan). |
 | – | `make-fixture.ts --out <run-dir> [--anomalies] [--synthetic-ledger --scale N]` | Fixture sintetis berbentuk export (tanpa PII). |
 | – | `rehearse-local.sh` | Gladi end-to-end lokal (fixture → import → transform → copy → reconcile) + durasi. |
 | – | `local-pg/` | Postgres 17 lokal tanpa Docker (shim Supabase) untuk uji + pgTAP. |

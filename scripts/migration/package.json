@@ -8,7 +8,7 @@
   },
   "scripts": {
     "export": "node export-appwrite.ts",
-  "import-backup": "node import-backup.ts",
+    "import-backup": "node import-backup.ts",
     "export-storage": "node export-storage.ts",
     "import-users": "node import-users.ts",
     "transform-load": "node transform-load.ts",
@@ -18,7 +18,8 @@
     "test": "node --test \"**/__tests__/*.test.ts\"",
     "reset-target": "node reset-target.ts",
     "make-fixture": "node make-fixture.ts",
-    "test:int": "node --test --test-concurrency=1 \"**/__tests__/*.test.ts\""
+    "test:int": "node --test --test-concurrency=1 \"**/__tests__/*.test.ts\"",
+    "login-hash-check": "node login-hash-check.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.0",

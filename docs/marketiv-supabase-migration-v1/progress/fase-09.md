@@ -2,7 +2,7 @@
 
 - Tanggal: 2026-12-17 s.d. 2026-12-18
 - PR: (diisi setelah push)
-- Status: **sebagian**. Tooling selesai dan terbukti di fixture sintetis DAN di backup produksi 2026-10-31 (`~/Downloads/backup_marketiv`) pada Postgres 17 lokal. **Gladi di Supabase staging BELUM dilakukan** (butuh service role staging, lihat blokir 2). Jendela maintenance belum bisa ditetapkan (durasi lokal tidak mewakili staging/jaringan nyata).
+- Status: **hampir selesai**. Tooling terbukti di fixture, di backup produksi 2026-10-31 (`~/Downloads/backup_marketiv`) pada Postgres lokal, dan **dua gladi nyata di Supabase staging (2026-12-18) berakhir GO**. Yang belum: export langsung dari Appwrite prod (akun prod tidak terjangkau; gladi memakai backup 48 hari), connection string Postgres staging (reconcile cek f/h/k jalan via REST = SKIP, dilengkapi manual lewat SQL), langkah manusia/DNS, dan penetapan jendela maintenance final.
 
 
 ## Gladi lokal dengan backup produksi nyata (2026-10-31)
@@ -13,11 +13,33 @@ Pemilik menyediakan `~/Downloads/backup_marketiv` (hasil `backup/export-appwrite
 - Temuan data nyata (keputusan perlu persetujuan pemilik, dicatat sebagai `--allow-reject`): (1) 1 `ai_requests` tanpa `user_id` → reject `not_null_violation:user_id` (log AI tanpa pengguna; tidak dimigrasi); (2) wallet milik akun Auth tanpa baris users (A5, `6aba8a340034686abc0f`, saldo 0) tidak bisa dimuat (FK) → reject `wallet_user_tanpa_baris_users`. Sebelumnya wallet ini hilang diam-diam di transform; kini di-flag + diuji.
 - Batas: backup = snapshot 48 hari lalu, bukan keadaan hidup. Audit ulang prod dan export baru tetap wajib sebelum cutover. Hanya `--target local`.
 
+## Gladi di STAGING (2026-12-18, service role dari pemilik, jalur REST)
+Sumber: backup prod 2026-10-31 (`import-backup`). Tanpa `SUPABASE_STAGING_DB_URL` (pemilik belum menyalin), jadi semua skrip memakai jalur REST/Admin API/Storage API ASLI (ini juga membuktikan jalur REST yang sebelumnya hanya diuji dengan klien tiruan).
+
+Persiapan (D6): backup staging terenkripsi age (ekspor REST semua tabel public + Auth: `~/migration-data/backups/20261218T005206Z-staging-pre-gladi-rest.tar.age`, identity di `.secrets/age-identity`; bukan `pg_dump` karena tak ada DB URL) → 4 cron dijeda (`cron.alter_job`) → `reset-target` (REST) → verifikasi.
+- Temuan: 2 baris `auth.users` hasil INSERT SQL (akun uji `dddd0000-…`, example.test) tak terlihat oleh Admin API `listUsers` sehingga `reset-target` melaporkan `authAfter: 0` padahal masih ada; dihapus manual lewat SQL. Catatan: verifikasi akhir `reset-target` via REST tidak bisa melihat baris Auth non-GoTrue; periksa `select count(*) from auth.users` setelah reset.
+
+| Langkah | Gladi 1 | Gladi 2 (dari kosong) |
+|---|---|---|
+| `reset-target` | 30,2 dtk | 33,4 dtk |
+| `import-backup` | 0,3 dtk | 0,3 dtk |
+| `import-users` (15 akun, hash apa adanya) | 4,3 dtk | 4,7 dtk |
+| `transform-load --require-empty` | 18,7 dtk | 17,4 dtk |
+| `copy-storage` (13 file upload + 13 URL rewrite) | 16,2 dtk | 16,6 dtk |
+| `reconcile` | 14,3 dtk, **GO** | 13,0 dtk, **GO** |
+
+- Verifikasi tambahan via SQL (karena cek f/h/k = SKIP di REST): objek storage avatars 1 / logos 6 / campaign-assets 6 (= manifest), 0 `user_files` yatim, 0 sisa pola URL lama, 35 tabel, 8 bucket, `finance_reconciliation` diff 0, 15 `auth.users` dengan hash Argon2: **11× `m=65536,t=4,p=3` dan 2× `m=7168,t=5,p=1` tersimpan utuh**, tepat 1 admin (`app_metadata.role` dan `users.role`+`active`), 6 campaign `draft` (A1), 2 `migration_rejects` (yang dijelaskan).
+- **Idempotensi di staging**: rerun penuh (`import-users` 15 dilewati, `transform-load`, `copy-storage`, `reconcile`) → md5 jumlah baris semua tabel, saldo wallet, `auth.users` (termasuk hash), jumlah objek, dan `users.updated_at` IDENTIK sebelum/sesudah.
+- **Login hash (D1) di GoTrue asli**: `login-hash-check.ts` membuat akun sintetis untuk KEDUA varian lewat `createUser({password_hash})`; login password benar sukses, password salah ditolak, akun dibersihkan. Varian `m=65536,t=4,p=3` yang sebelumnya berisiko tinggi **lulus** (rencana B reset paksa tidak diperlukan untuk varian ini). Login akun migrasi nyata dengan password asli tetap QA pemilik.
+- **D9 di staging (uang)**: fixture ber-ledger skala 3 (148 transaksi, 69 wallet, saldo total 1.531.520, 16 escrow held) → alur penuh → **GO**, `finance_reconciliation` diff 0. Satu saldo wallet diubah +1 lewat SQL → `reconcile` **NO-GO** (exit 1, `b-wallet` FAIL).
+- Penutupan (I): `reset-target` terakhir (data pengguna + sintetis dihapus), verifikasi SQL: 35 tabel, 0 baris/`auth.users`/objek, 8 bucket, 30 migration; 4 cron DIAKTIFKAN lagi; advisor keamanan: 0 lint. Export/blob berisi PII di run-dir gladi dihapus; Postgres lokal di-reset; `local-storage` dihapus.
+- Jendela maintenance: subtotal skrip ≈ 52–54 dtk + reset; waktu dominan akan ada di export Appwrite, freeze, DNS, smoke test (manusia) — **belum terukur**; rumus di `10-cutover.md` §4.
+
 ## Blokir akses (hasil sesi ini)
 
 1. **Appwrite produksi `6a8c45ef0023ae195594` tidak terjangkau secara langsung** (gladi lokal memakai backup 2026-10-31, lihat bagian di atas). Chrome yang dipakai agen hanya login ke akun Appwrite yang berisi project `6a7c4a5d00027d86524c` (nama sama "Marketiv Production", DB ID sama; project yang di log Fase 0 ditandai **diabaikan**). Project itu kosong (0 user, 30 tabel 0 baris, 0 file, 2 Functions) — itu BUKAN bukti kehilangan data produksi. Produksi asli ada di akun/org lain. Akibatnya audit ulang vs baseline 2026-10-25 dan export prod langsung tidak dikerjakan.
    - Kesalahan agen: key baca-saja `fase9-readonly-20261217` terlanjur dibuat di project `…524c` (bukan `…8c45ef…`) setelah agen salah menyimpulkan ID di dokumen usang. Key hanya punya 10 scope `*.read`, kedaluwarsa 1 bulan, tidak dipakai untuk apa pun selain GET inventaris. **Hapus key itu di Console.** Berkasnya sudah dipindah ke `.secrets/WRONG-PROJECT-6a7c-appwrite-api-key.unused` dan tidak dimuat pemuat env.
-2. **Service role / secret key staging Supabase tidak diambil.** Permintaan membaca nilai kunci dari dashboard ditolak pemeriksa izin sesi; agen berhenti (tidak ada jalan memutar). Hanya publishable key yang disimpan. Skema staging dibaca/ditulis lewat Supabase MCP terbatas ke ref `zwrzwkesaetzbnajjxqc`. Tanpa kunci itu: gladi staging, backup `pg_dump` staging, `reset-target` staging tidak dijalankan.
+2. **Service role staging**: agen tidak boleh membaca nilainya (ditolak pemeriksa izin dua kali); PEMILIK menaruhnya sendiri di `.secrets/supabase-service-role-key` → gladi staging berjalan (bagian di atas). **Masih kurang: connection string Postgres staging** (`.secrets/supabase-staging-db-url`) → tanpa itu tak ada `pg_dump`, reconcile cek f/h/k = SKIP (REST), dan transform-load tanpa transaksi per tahap.
 
 ## Status task
 - [x] `export-appwrite.ts` (lib bersama, run-dir di luar repo, total==baris, sha256, `--resume`) — teruji mock; belum terhadap Appwrite.
@@ -28,7 +50,8 @@ Pemilik menyediakan `~/Downloads/backup_marketiv` (hasil `backup/export-appwrite
 - [x] `reconcile.ts` (13 cek termasuk `l-content`; satu selisih = NO-GO) — teruji, termasuk bukti NO-GO.
 - [x] Backup Supabase terenkripsi (workflow + skrip + uji round-trip lokal) — secret/keypair = PEMILIK; belum dijalankan di GitHub.
 - [x] Runbook final `10-cutover.md` + `runbook/cutover-checklist.md` — kolom durasi `TBD-GLADI`.
-- [ ] Gladi di STAGING (data prod/backup), QA login akun migrasi, jendela maintenance — **belum** (butuh service role staging). Gladi lokal dengan backup prod: selesai (GO).
+- [x] Gladi 1 dan 2 di STAGING (data = backup prod 2026-10-31), reconcile GO, idempotensi terbukti, login hash kedua varian terbukti. Gladi lokal: selesai (GO).
+- [ ] QA login akun migrasi nyata dengan password asli (PEMILIK); jendela maintenance final (butuh export Appwrite asli + langkah manusia/DNS).
 
 ## File dibuat / diubah
 - `supabase/migrations/0030_claim_limit_zero.sql`, `0031_admin_refund_escrow.sql` — disalin tanpa ubah dari staging (md5 cocok); versi di `schema_migrations` staging diganti `0030`/`0031`.
@@ -39,7 +62,7 @@ Pemilik menyediakan `~/Downloads/backup_marketiv` (hasil `backup/export-appwrite
 - Docs: `09`, `10-cutover`, `env-inventory`, `runbook/backup-restore.md`, `runbook/cutover-checklist.md`, `scripts/migration/README.md`.
 
 ## Keputusan & deviasi
-- **D1–D11 dari pemilik dipatuhi**, kecuali yang terblokir: D6 (pembersihan/backup staging) **tidak dijalankan** — tanpa service role tak ada gladi, jadi menghapus data uji tim tidak ada gunanya; 4 cron staging tetap aktif dan tak disentuh.
+- **D1–D11 dari pemilik dipatuhi.** D6 (backup + pembersihan staging) dijalankan setelah service role tersedia; backup lewat REST (bukan `pg_dump`, tak ada DB URL); 4 cron dijeda saat gladi lalu diaktifkan lagi.
 - Rehearsal memakai Postgres 17 lokal (Docker tidak aktif, tanpa sudo): shim `auth`/`storage`/`cron` ada di `local-pg/shim.sql`; GoTrue, Storage API, Realtime, pg_cron asli TIDAK ada. `PgAuthAdmin`/`PgStoragePort` hanya `--target local`.
 - Guard diperketat setelah review keamanan: ref staging **dikunci di kode** (`lib/guard.ts`), URL harus `https://<ref>.supabase.co` persis, URL DB ditolak bila memuat `host/hostaddr/user/…`, endpoint Appwrite dikunci ke `*.cloud.appwrite.io`.
 - Aturan wallet-dari-ledger (D9): L1..L9 di header `lib/transform-ledger.ts`. Reward legacy `pending/processing` (belum matang) **ditolak** `reward_pending_belum_matang`; keputusan pemilik: mature manual atau `--allow-reject` (prod diperkirakan 0 ledger, tak berdampak).
@@ -80,7 +103,7 @@ Lihat `env-inventory.md` bagian "Tooling migrasi data": `MIGRATION_DATA_ROOT`, `
 ## NEEDS_OWNER_ACTION
 1. **Appwrite prod (untuk audit ulang/export baru)**: login ke akun Appwrite pemilik project `6a8c45ef0023ae195594`, buat key baca-saja (scope `databases/collections/tables/rows/documents/buckets/files/users/functions/sites .read`, kedaluwarsa ≤ 30 hari), simpan ke `~/migration-data/.secrets/appwrite-api-key` (izin 0600). Lalu `export-appwrite --appwrite prod --dry-run` untuk audit ulang vs baseline 2026-10-25 (data berumur 50+ hari; org turun ke Free 2026-11-08).
 2. **Hapus** key `fase9-readonly-20261217` di project `6a7c4a5d00027d86524c` (salah project; tidak dipakai).
-3. **Staging**: salin secret key project `zwrzwkesaetzbnajjxqc` ke `.secrets/supabase-service-role-key` dan connection string pooler session (5432) ke `.secrets/supabase-staging-db-url` (jangan reset password DB). Lalu jalankan runbook gladi di `scripts/migration/README.md`.
+3. **Staging**: (service role sudah ditaruh pemilik). Tinggal connection string pooler session (port 5432) ke `.secrets/supabase-staging-db-url` — Supabase dashboard → Connect → "Session pooler", ganti `[YOUR-PASSWORD]` dengan password DB (jangan reset password; bila lupa, lewati langkah ini). Dengan itu reconcile cek f/h/k jalan penuh dan `pg_dump` staging bisa dibuat.
 4. Backup GitHub: buat keypair age dengan `age-keygen -pq=false`, set `SUPABASE_DB_URL`, `BACKUP_AGE_RECIPIENT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, jalankan workflow manual pertama, uji restore (`runbook/backup-restore.md`).
 5. D8: plan Supabase prod, Midtrans sandbox E2E, Google OAuth + SMTP prod, Site URL/redirect/rate limit prod, SSO Netlify, DNS marketiv.id (detail di `10-cutover.md` P1–P15).
 6. Keputusan reward pending legacy (L3) bila prod ternyata punya ledger.
