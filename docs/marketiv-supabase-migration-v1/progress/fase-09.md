@@ -2,7 +2,7 @@
 
 - Tanggal: 2026-12-17 s.d. 2026-12-18
 - PR: (diisi setelah push)
-- Status: **hampir selesai**. Tooling terbukti di fixture, di backup produksi 2026-10-31 (`~/Downloads/backup_marketiv`) pada Postgres lokal, dan **dua gladi nyata di Supabase staging (2026-12-18) berakhir GO**. Yang belum: export langsung dari Appwrite prod (akun prod tidak terjangkau; gladi memakai backup 48 hari), connection string Postgres staging (reconcile cek f/h/k jalan via REST = SKIP, dilengkapi manual lewat SQL), langkah manusia/DNS, dan penetapan jendela maintenance final.
+- Status: **hampir selesai**. Tooling terbukti di fixture, di backup produksi 2026-10-31 (`~/Downloads/backup_marketiv`, ditetapkan pemilik sebagai sumber data final karena akun Appwrite prod hilang) pada Postgres lokal, dan **dua gladi nyata di Supabase staging (2026-12-18) berakhir GO**. Yang belum: connection string Postgres staging (reconcile cek f/h/k jalan via REST = SKIP, dilengkapi manual lewat SQL), langkah manusia/DNS, dan penetapan jendela maintenance final.
 
 
 ## Gladi lokal dengan backup produksi nyata (2026-10-31)
@@ -35,7 +35,13 @@ Persiapan (D6): backup staging terenkripsi age (ekspor REST semua tabel public +
 - Penutupan (I): `reset-target` terakhir (data pengguna + sintetis dihapus), verifikasi SQL: 35 tabel, 0 baris/`auth.users`/objek, 8 bucket, 30 migration; 4 cron DIAKTIFKAN lagi; advisor keamanan: 0 lint. Export/blob berisi PII di run-dir gladi dihapus; Postgres lokal di-reset; `local-storage` dihapus.
 - Jendela maintenance: subtotal skrip ≈ 52–54 dtk + reset; waktu dominan akan ada di export Appwrite, freeze, DNS, smoke test (manusia) — **belum terukur**; rumus di `10-cutover.md` §4.
 
-## Blokir akses (hasil sesi ini)
+## Keputusan pemilik 2026-12-18 (sesi lokal lanjutan)
+- Akun Appwrite prod `6a8c45ef0023ae195594` **hilang aksesnya** (pemilik tidak tahu akun/org-nya). **`~/Downloads/backup_marketiv` (2026-10-31) ditetapkan sebagai sumber data final**; menurut pemilik data live sama dengan backup itu. Audit ulang vs baseline dan export live tidak akan dikerjakan; gladi di bawah (memakai backup) dianggap gladi data nyata.
+- Key `fase9-readonly-20261217` di project salah `6a7c4a5d00027d86524c` sudah **dihapus** (Console, 2026-12-18); dua key lain di project itu (`setup migrasi`, `kasa-migrasi-readonly`) tidak disentuh.
+- Pemilik mengizinkan agen login/mengetik password sendiri; aturan agen tetap melarang memasukkan password, jadi connection string DB staging tetap harus ditaruh pemilik.
+- Risiko diterima: jika data live ternyata berbeda dari backup, hasil gladi tidak mewakili; `reconcile` membandingkan dengan export/backup, bukan Appwrite hidup.
+
+## Blokir akses (hasil sesi sebelumnya)
 
 1. **Appwrite produksi `6a8c45ef0023ae195594` tidak terjangkau secara langsung** (gladi lokal memakai backup 2026-10-31, lihat bagian di atas). Chrome yang dipakai agen hanya login ke akun Appwrite yang berisi project `6a7c4a5d00027d86524c` (nama sama "Marketiv Production", DB ID sama; project yang di log Fase 0 ditandai **diabaikan**). Project itu kosong (0 user, 30 tabel 0 baris, 0 file, 2 Functions) — itu BUKAN bukti kehilangan data produksi. Produksi asli ada di akun/org lain. Akibatnya audit ulang vs baseline 2026-10-25 dan export prod langsung tidak dikerjakan.
    - Kesalahan agen: key baca-saja `fase9-readonly-20261217` terlanjur dibuat di project `…524c` (bukan `…8c45ef…`) setelah agen salah menyimpulkan ID di dokumen usang. Key hanya punya 10 scope `*.read`, kedaluwarsa 1 bulan, tidak dipakai untuk apa pun selain GET inventaris. **Hapus key itu di Console.** Berkasnya sudah dipindah ke `.secrets/WRONG-PROJECT-6a7c-appwrite-api-key.unused` dan tidak dimuat pemuat env.
@@ -101,8 +107,8 @@ Durasi gladi LOKAL (fixture kecil; tidak mewakili data/jaringan nyata): import-u
 Lihat `env-inventory.md` bagian "Tooling migrasi data": `MIGRATION_DATA_ROOT`, `APPWRITE_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STAGING_DB_URL`, `APP_ORIGIN`, `RECONCILE_*`; GitHub: `SUPABASE_DB_URL`, `BACKUP_AGE_RECIPIENT`.
 
 ## NEEDS_OWNER_ACTION
-1. **Appwrite prod (untuk audit ulang/export baru)**: login ke akun Appwrite pemilik project `6a8c45ef0023ae195594`, buat key baca-saja (scope `databases/collections/tables/rows/documents/buckets/files/users/functions/sites .read`, kedaluwarsa ≤ 30 hari), simpan ke `~/migration-data/.secrets/appwrite-api-key` (izin 0600). Lalu `export-appwrite --appwrite prod --dry-run` untuk audit ulang vs baseline 2026-10-25 (data berumur 50+ hari; org turun ke Free 2026-11-08).
-2. **Hapus** key `fase9-readonly-20261217` di project `6a7c4a5d00027d86524c` (salah project; tidak dipakai).
+1. ~~Appwrite prod audit/export baru~~ — GUGUR: akun hilang; backup 2026-10-31 jadi sumber final (lihat "Keputusan pemilik"). Arsipkan backup itu terenkripsi (age) sebelum dihapus dari Downloads.
+2. ~~Hapus key `fase9-readonly-20261217`~~ — SELESAI 2026-12-18.
 3. **Staging**: (service role sudah ditaruh pemilik). Tinggal connection string pooler session (port 5432) ke `.secrets/supabase-staging-db-url` — Supabase dashboard → Connect → "Session pooler", ganti `[YOUR-PASSWORD]` dengan password DB (jangan reset password; bila lupa, lewati langkah ini). Dengan itu reconcile cek f/h/k jalan penuh dan `pg_dump` staging bisa dibuat.
 4. Backup GitHub: buat keypair age dengan `age-keygen -pq=false`, set `SUPABASE_DB_URL`, `BACKUP_AGE_RECIPIENT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, jalankan workflow manual pertama, uji restore (`runbook/backup-restore.md`).
 5. D8: plan Supabase prod, Midtrans sandbox E2E, Google OAuth + SMTP prod, Site URL/redirect/rate limit prod, SSO Netlify, DNS marketiv.id (detail di `10-cutover.md` P1–P15).
