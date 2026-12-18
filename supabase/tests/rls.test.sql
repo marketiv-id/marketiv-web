@@ -129,7 +129,7 @@ select is(
     where schemaname = 'public'
       and permissive = 'PERMISSIVE'
       and tablename in ('escrows', 'fraud_checks', 'ratecard_deliverable_validations',
-                        'ai_requests', 'otp_rate_limits', 'legacy_user_map')),
+                        'ai_requests', 'otp_rate_limits', 'legacy_user_map', 'migration_rejects')),
   0,
   'tabel server-only tidak punya policy permissive'
 );

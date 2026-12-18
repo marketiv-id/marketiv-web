@@ -4,7 +4,8 @@
   "type": "module",
   "description": "Backup lengkap Appwrite produksi ke arsip .7z terenkripsi. Kredensial hanya dari env.",
   "scripts": {
-    "backup": "node export-appwrite-backup.mjs"
+    "backup": "node export-appwrite-backup.mjs",
+    "self-test": "node export-appwrite-backup.mjs --self-test-archive"
   },
   "dependencies": {
     "7zip-bin": "5.2.0"

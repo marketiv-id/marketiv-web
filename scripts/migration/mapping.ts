@@ -1,9 +1,23 @@
 /**
  * Pemetaan tabel/kolom Appwrite → Postgres (Supabase).
  *
- * Satu sumber kebenaran untuk loader Fase 2 (`load-staging.ts`) dan, nanti,
- * transform Fase 9. Tabel ringkasnya ada di
+ * Satu sumber kebenaran untuk `transform-load.ts` (Fase 9; menggantikan loader
+ * Fase 2 `load-staging.ts`). Tabel ringkasnya ada di
  * docs/marketiv-supabase-migration-v1/progress/fase-02.md.
+ *
+ * Tahap muat (kolom `stage`, urutan induk → anak; lihat 09-migrasi-data.md):
+ *   1 users, appeals, notifications, ai_requests, profil, creator_social_accounts,
+ *     creator_portfolios, user_storage_usage, rate_cards, campaigns
+ *   2 user_files, rate_card_packages, campaign_briefs (gabungan), campaign_assets,
+ *     campaign_claims, conversations (offer_id kosong dulu)
+ *   3 offers, messages, lalu pass kedua conversations.offer_id
+ *   4 campaign_submissions, orders
+ *   5 fraud_checks, payments, escrows, deliverables, revisions
+ *   6 ratecard_deliverable_validations, withdrawals, transactions
+ *   7 (pasca-muat, bukan tabel sumber) wallets DIBANGUN dari ledger, backfill
+ *     user_storage_usage, user_files.shared_with_order_id, legacy_users_row_id
+ * `wallets` ada di TABLES sebagai SUMBER PERBANDINGAN saja (stage 7); isinya tidak
+ * disalin ke target.
  *
  * Aturan umum (berlaku untuk semua tabel, tidak ditulis ulang per tabel):
  *   $id        → id            (dipertahankan apa adanya)
@@ -14,13 +28,13 @@
 
 export type ColumnKind =
   | "text" // string apa adanya
-  | "lower" // string, di-lowercase (enum yang toleran kapital di kode lama)
+  | "lower" // string, di-trim + lowercase (enum/email yang toleran kapital di kode lama)
   | "int" // integer
   | "money" // rupiah → bigint
   | "number" // double → numeric
   | "bool" // boolean; null → default kolom
   | "ts" // datetime ISO → timestamptz
-  | "ts_lenient" // string bebas yang harus bisa di-parse Date → timestamptz
+  | "ts_lenient" // string bebas (mis. deadline); tanpa zona dianggap WIB (+07:00) → timestamptz
   | "user" // ID Auth Appwrite → uuid lewat legacy_user_map
   | "text_array" // string[] → text[]
   | "json_object" // JSON string → jsonb object (gagal parse → null)
@@ -30,6 +44,8 @@ export interface ColumnMap {
   /** Nama kolom Postgres. */
   pg: string;
   kind: ColumnKind;
+  /** Kolom user yang NULLABLE di skema: ID tak dikenal → null + catatan (bukan menolak baris). */
+  nullable?: boolean;
 }
 
 export interface TableMap {
@@ -44,6 +60,10 @@ export interface TableMap {
   updatedAtFrom?: string;
   /** Kolom unik (selain id) untuk dedup antar-sumber; dipakai campaign_briefs. */
   dedupBy?: string;
+  /** Tahap muat 1..7 (lihat header). */
+  stage: number;
+  /** Tabel sumber yang sengaja TIDAK dimigrasi (alasan); baris hanya dihitung. */
+  skip?: string;
 }
 
 const c = (pg: string, kind: ColumnKind): ColumnMap => ({ pg, kind });
@@ -52,17 +72,20 @@ const c = (pg: string, kind: ColumnKind): ColumnMap => ({ pg, kind });
 export const CAMPAIGN_BRIEFS_V2_ID = "6ab530d00018edb50097";
 
 /**
- * Urutan = urutan muat (induk sebelum anak). `users` ditangani khusus oleh
- * loader: PK = UUID dari legacy_user_map(userId), `$id` lama → legacy_users_row_id.
+ * Urutan = urutan muat (induk sebelum anak; sama dengan urutan `stage`).
+ * `users` ditangani khusus: PK = UUID dari legacy_user_map(userId), `$id` lama →
+ * legacy_users_row_id. `ownerUserId` (disebut di dokumen lama) TIDAK ada di skema
+ * Postgres dan tidak dipetakan.
  */
 export const TABLES: TableMap[] = [
   {
     pg: "users",
     sources: ["users"],
+    stage: 1,
     columns: {
       role: c("role", "lower"),
       status: c("status", "lower"),
-      email: c("email", "text"),
+      email: c("email", "lower"), // users_email_key: lowercase supaya "A@x" dan "a@x" tidak lolos jadi dua akun
       phone: c("phone", "text"),
       address: c("address", "text"),
       suspended_at: c("suspended_at", "ts"),
@@ -77,6 +100,8 @@ export const TABLES: TableMap[] = [
   {
     pg: "otp_rate_limits",
     sources: ["otp_rate_limits"],
+    stage: 1,
+    skip: "tidak_dimigrasi", // rate limit sementara; dibuat ulang oleh app
     columns: {
       key: c("key", "text"),
       email: c("email", "text"),
@@ -89,6 +114,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "appeals",
     sources: ["appeals"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       actionRef: c("action_ref", "text"),
@@ -104,6 +130,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "notifications",
     sources: ["notifications"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       title: c("title", "text"),
@@ -116,6 +143,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "ai_requests",
     sources: ["ai_requests"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       feature: c("feature", "text"),
@@ -127,6 +155,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "umkm_profiles",
     sources: ["umkm_profiles"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       businessName: c("business_name", "text"),
@@ -141,6 +170,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "creator_profiles",
     sources: ["creator_profiles"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       displayName: c("display_name", "text"),
@@ -158,6 +188,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "creator_social_accounts",
     sources: ["creator_social_accounts"],
+    stage: 1,
     columns: {
       creatorId: c("creator_id", "user"),
       platform: c("platform", "lower"),
@@ -169,6 +200,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "creator_portfolios",
     sources: ["creator_portfolios"],
+    stage: 1,
     columns: {
       creatorId: c("creator_id", "user"),
       title: c("title", "text"),
@@ -180,6 +212,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "user_storage_usage",
     sources: ["user_storage_usage"],
+    stage: 1,
     columns: {
       userId: c("user_id", "user"),
       usedBytes: c("used_bytes", "money"),
@@ -188,23 +221,21 @@ export const TABLES: TableMap[] = [
     },
   },
   {
-    pg: "user_files",
-    sources: ["user_files"],
+    pg: "rate_cards",
+    sources: ["rate_cards"],
+    stage: 1,
     columns: {
-      userId: c("user_id", "user"),
-      storageFileId: c("storage_file_id", "text"),
-      bucketId: c("bucket_id", "text"),
-      fileName: c("file_name", "text"),
-      mimeType: c("mime_type", "text"),
-      sizeBytes: c("size_bytes", "money"),
+      creatorId: c("creator_id", "user"),
+      title: c("title", "text"),
+      description: c("description", "text"),
       status: c("status", "text"),
-      deletedAt: c("deleted_at", "ts"),
     },
     createdAtFrom: "createdAt",
   },
   {
     pg: "campaigns",
     sources: ["campaigns"],
+    stage: 1,
     columns: {
       umkmId: c("umkm_id", "user"),
       title: c("title", "text"),
@@ -225,9 +256,40 @@ export const TABLES: TableMap[] = [
     },
   },
   {
+    pg: "user_files",
+    sources: ["user_files"],
+    stage: 2,
+    columns: {
+      userId: c("user_id", "user"),
+      storageFileId: c("storage_file_id", "text"),
+      bucketId: c("bucket_id", "text"),
+      fileName: c("file_name", "text"),
+      mimeType: c("mime_type", "text"),
+      sizeBytes: c("size_bytes", "money"),
+      status: c("status", "text"),
+      deletedAt: c("deleted_at", "ts"),
+    },
+    createdAtFrom: "createdAt",
+  },
+  {
+    pg: "rate_card_packages",
+    sources: ["rate_card_packages"],
+    stage: 2,
+    columns: {
+      rateCardId: c("rate_card_id", "text"),
+      name: c("name", "text"),
+      description: c("description", "text"),
+      output: c("output", "text"),
+      deliveryDays: c("delivery_days", "int"),
+      price: c("price", "money"),
+      revisionLimit: c("revision_limit", "int"),
+    },
+  },
+  {
     pg: "campaign_briefs",
     // Lama dulu, v2 belakangan: bila campaign_id sama, baris v2 yang menang.
     sources: ["campaign_briefs", CAMPAIGN_BRIEFS_V2_ID],
+    stage: 2,
     dedupBy: "campaign_id",
     columns: {
       campaignId: c("campaign_id", "text"),
@@ -243,6 +305,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "campaign_assets",
     sources: ["campaign_assets"],
+    stage: 2,
     columns: {
       campaignId: c("campaign_id", "text"),
       source: c("source", "text"),
@@ -254,6 +317,7 @@ export const TABLES: TableMap[] = [
   {
     pg: "campaign_claims",
     sources: ["campaign_claims"],
+    stage: 2,
     columns: {
       campaignId: c("campaign_id", "text"),
       creatorId: c("creator_id", "user"),
@@ -262,8 +326,58 @@ export const TABLES: TableMap[] = [
     },
   },
   {
+    // offer_id dimuat di lintasan kedua (setelah offers) — lihat loader.
+    pg: "conversations",
+    sources: ["conversations"],
+    stage: 2,
+    columns: {
+      umkm_id: c("umkm_id", "user"),
+      creator_id: c("creator_id", "user"),
+      offer_id: c("offer_id", "text"),
+      last_message: c("last_message", "text"),
+      last_message_at: c("last_message_at", "ts"),
+      umkm_archived: c("umkm_archived", "bool"),
+      creator_archived: c("creator_archived", "bool"),
+      is_archived: c("is_archived", "bool"),
+    },
+  },
+  {
+    pg: "offers",
+    sources: ["offers"],
+    stage: 3,
+    columns: {
+      conversationId: c("conversation_id", "text"),
+      umkmId: c("umkm_id", "user"),
+      creatorId: c("creator_id", "user"),
+      title: c("title", "text"),
+      description: c("description", "text"),
+      price: c("price", "money"),
+      deadline: c("deadline", "ts_lenient"),
+      revisionLimit: c("revision_limit", "int"),
+      packageId: c("package_id", "text"),
+      packageNameSnapshot: c("package_name_snapshot", "text"),
+      packagePriceSnapshot: c("package_price_snapshot", "money"),
+      status: c("status", "text"),
+    },
+    createdAtFrom: "createdAt",
+  },
+  {
+    pg: "messages",
+    sources: ["messages"],
+    stage: 3,
+    columns: {
+      conversation_id: c("conversation_id", "text"),
+      sender_id: c("sender_id", "user"),
+      message_type: c("message_type", "text"),
+      content: c("content", "text"),
+      offer_id: c("offer_id", "text"),
+      read_at: c("read_at", "ts"),
+    },
+  },
+  {
     pg: "campaign_submissions",
     sources: ["campaign_submissions"],
+    stage: 4,
     columns: {
       claimId: c("claim_id", "text"),
       campaignId: c("campaign_id", "text"),
@@ -287,89 +401,9 @@ export const TABLES: TableMap[] = [
     },
   },
   {
-    pg: "fraud_checks",
-    sources: ["fraud_checks"],
-    columns: {
-      submissionId: c("submission_id", "text"),
-      score: c("score", "int"),
-      result: c("result", "text"),
-      reason: c("reason", "text"),
-    },
-    createdAtFrom: "createdAt",
-  },
-  {
-    pg: "rate_cards",
-    sources: ["rate_cards"],
-    columns: {
-      creatorId: c("creator_id", "user"),
-      title: c("title", "text"),
-      description: c("description", "text"),
-      status: c("status", "text"),
-    },
-    createdAtFrom: "createdAt",
-  },
-  {
-    pg: "rate_card_packages",
-    sources: ["rate_card_packages"],
-    columns: {
-      rateCardId: c("rate_card_id", "text"),
-      name: c("name", "text"),
-      description: c("description", "text"),
-      output: c("output", "text"),
-      deliveryDays: c("delivery_days", "int"),
-      price: c("price", "money"),
-      revisionLimit: c("revision_limit", "int"),
-    },
-  },
-  {
-    // offer_id dimuat di lintasan kedua (setelah offers) — lihat loader.
-    pg: "conversations",
-    sources: ["conversations"],
-    columns: {
-      umkm_id: c("umkm_id", "user"),
-      creator_id: c("creator_id", "user"),
-      offer_id: c("offer_id", "text"),
-      last_message: c("last_message", "text"),
-      last_message_at: c("last_message_at", "ts"),
-      umkm_archived: c("umkm_archived", "bool"),
-      creator_archived: c("creator_archived", "bool"),
-      is_archived: c("is_archived", "bool"),
-    },
-  },
-  {
-    pg: "offers",
-    sources: ["offers"],
-    columns: {
-      conversationId: c("conversation_id", "text"),
-      umkmId: c("umkm_id", "user"),
-      creatorId: c("creator_id", "user"),
-      title: c("title", "text"),
-      description: c("description", "text"),
-      price: c("price", "money"),
-      deadline: c("deadline", "ts_lenient"),
-      revisionLimit: c("revision_limit", "int"),
-      packageId: c("package_id", "text"),
-      packageNameSnapshot: c("package_name_snapshot", "text"),
-      packagePriceSnapshot: c("package_price_snapshot", "money"),
-      status: c("status", "text"),
-    },
-    createdAtFrom: "createdAt",
-  },
-  {
-    pg: "messages",
-    sources: ["messages"],
-    columns: {
-      conversation_id: c("conversation_id", "text"),
-      sender_id: c("sender_id", "user"),
-      message_type: c("message_type", "text"),
-      content: c("content", "text"),
-      offer_id: c("offer_id", "text"),
-      read_at: c("read_at", "ts"),
-    },
-  },
-  {
     pg: "orders",
     sources: ["orders"],
+    stage: 4,
     columns: {
       offerId: c("offer_id", "text"),
       packageId: c("package_id", "text"),
@@ -388,58 +422,21 @@ export const TABLES: TableMap[] = [
     createdAtFrom: "createdAt",
   },
   {
-    pg: "deliverables",
-    sources: ["deliverables"],
+    pg: "fraud_checks",
+    sources: ["fraud_checks"],
+    stage: 5,
     columns: {
-      orderId: c("order_id", "text"),
-      source: c("source", "text"),
-      fileUrl: c("file_url", "text"),
-      fileId: c("file_id", "text"),
-      notes: c("notes", "text"),
-      version: c("version", "int"),
-      status: c("status", "text"),
-      creatorCredit: c("creator_credit", "text"),
-      aiGenerated: c("ai_generated", "bool"),
+      submissionId: c("submission_id", "text"),
+      score: c("score", "int"),
+      result: c("result", "text"),
+      reason: c("reason", "text"),
     },
     createdAtFrom: "createdAt",
   },
   {
-    pg: "revisions",
-    sources: ["revisions"],
-    columns: {
-      orderId: c("order_id", "text"),
-      requestedBy: c("requested_by", "user"),
-      message: c("message", "text"),
-      status: c("status", "text"),
-    },
-  },
-  {
-    pg: "ratecard_deliverable_validations",
-    sources: ["ratecard_deliverable_validations"],
-    columns: {
-      deliverableId: c("deliverable_id", "text"),
-      orderId: c("order_id", "text"),
-      deliverableVersion: c("deliverable_version", "int"),
-      sourceSnapshot: c("source_snapshot", "text"),
-      evidenceUrlSnapshot: c("evidence_url_snapshot", "text"),
-      status: c("status", "text"),
-      reviewedBy: c("reviewed_by", "user"),
-      reviewNotes: c("review_notes", "text"),
-      reviewedAt: c("reviewed_at", "ts"),
-    },
-  },
-  {
-    pg: "wallets",
-    sources: ["wallets"],
-    columns: {
-      userId: c("user_id", "user"),
-      balance: c("balance", "money"),
-      pendingBalance: c("pending_balance", "money"),
-    },
-  },
-  {
     pg: "payments",
     sources: ["payments"],
+    stage: 5,
     columns: {
       user_id: c("user_id", "user"),
       order_id: c("order_id", "text"),
@@ -458,20 +455,9 @@ export const TABLES: TableMap[] = [
     },
   },
   {
-    pg: "transactions",
-    sources: ["transactions"],
-    columns: {
-      userId: c("user_id", "user"),
-      amount: c("amount", "money"),
-      type: c("type", "text"),
-      referenceId: c("reference_id", "text"),
-      referenceType: c("reference_type", "text"),
-      status: c("status", "text"),
-    },
-  },
-  {
     pg: "escrows",
     sources: ["escrows"],
+    stage: 5,
     columns: {
       orderId: c("order_id", "text"),
       amount: c("amount", "money"),
@@ -480,8 +466,53 @@ export const TABLES: TableMap[] = [
     },
   },
   {
+    pg: "deliverables",
+    sources: ["deliverables"],
+    stage: 5,
+    columns: {
+      orderId: c("order_id", "text"),
+      source: c("source", "text"),
+      fileUrl: c("file_url", "text"),
+      fileId: c("file_id", "text"),
+      notes: c("notes", "text"),
+      version: c("version", "int"),
+      status: c("status", "text"),
+      creatorCredit: c("creator_credit", "text"),
+      aiGenerated: c("ai_generated", "bool"),
+    },
+    createdAtFrom: "createdAt",
+  },
+  {
+    pg: "revisions",
+    sources: ["revisions"],
+    stage: 5,
+    columns: {
+      orderId: c("order_id", "text"),
+      requestedBy: c("requested_by", "user"),
+      message: c("message", "text"),
+      status: c("status", "text"),
+    },
+  },
+  {
+    pg: "ratecard_deliverable_validations",
+    sources: ["ratecard_deliverable_validations"],
+    stage: 6,
+    columns: {
+      deliverableId: c("deliverable_id", "text"),
+      orderId: c("order_id", "text"),
+      deliverableVersion: c("deliverable_version", "int"),
+      sourceSnapshot: c("source_snapshot", "text"),
+      evidenceUrlSnapshot: c("evidence_url_snapshot", "text"),
+      status: c("status", "text"),
+      reviewedBy: c("reviewed_by", "user"),
+      reviewNotes: c("review_notes", "text"),
+      reviewedAt: c("reviewed_at", "ts"),
+    },
+  },
+  {
     pg: "withdrawals",
     sources: ["withdrawals"],
+    stage: 6,
     columns: {
       userId: c("user_id", "user"),
       amount: c("amount", "money"),
@@ -492,7 +523,8 @@ export const TABLES: TableMap[] = [
       status: c("status", "text"),
       processing_at: c("processing_at", "ts"),
       processedAt: c("processed_at", "ts"),
-      processed_by: c("processed_by", "user"),
+      // nullable di skema: admin pemroses tak dikenal tidak boleh membuang baris uang (catatan user_nullable_tak_dikenal)
+      processed_by: { pg: "processed_by", kind: "user", nullable: true },
       transfer_reference: c("transfer_reference", "text"),
       admin_note: c("admin_note", "text"),
       failure_reason: c("failure_reason", "text"),
@@ -503,4 +535,44 @@ export const TABLES: TableMap[] = [
       iris_reference: c("iris_reference", "text"),
     },
   },
+  {
+    pg: "transactions",
+    sources: ["transactions"],
+    stage: 6,
+    columns: {
+      userId: c("user_id", "user"),
+      amount: c("amount", "money"),
+      type: c("type", "text"),
+      referenceId: c("reference_id", "text"),
+      referenceType: c("reference_type", "text"),
+      status: c("status", "text"),
+    },
+  },
+  {
+    pg: "wallets",
+    sources: ["wallets"],
+    stage: 7,
+    // SUMBER PERBANDINGAN saja: saldo target dibangun dari ledger (lihat lib/transform-ledger.ts).
+    columns: {
+      userId: c("user_id", "user"),
+      balance: c("balance", "money"),
+      pendingBalance: c("pending_balance", "money"),
+    },
+  },
 ];
+
+/** Cari definisi tabel menurut nama tabel Postgres. */
+export function tableByPg(pg: string): TableMap | undefined {
+  return TABLES.find((t) => t.pg === pg);
+}
+
+/** Semua kolom bertipe "user" (ID Auth lama → uuid lewat legacy_user_map), per tabel Postgres. */
+export function userColumns(): { table: string; appwrite: string; pg: string }[] {
+  const out: { table: string; appwrite: string; pg: string }[] = [];
+  for (const t of TABLES) {
+    for (const [aw, col] of Object.entries(t.columns)) {
+      if (col.kind === "user") out.push({ table: t.pg, appwrite: aw, pg: col.pg });
+    }
+  }
+  return out;
+}

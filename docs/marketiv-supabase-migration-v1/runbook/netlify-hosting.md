@@ -2,6 +2,8 @@
 
 Runbook ini dipakai untuk memindahkan hosting app user dan admin dari Appwrite Sites ke Netlify Free, **tanpa** mengubah backend (tetap Appwrite sampai Fase 10). Isinya: peta situs, aturan rilis hemat kredit, daftar env, langkah pindah domain (staging dulu, lalu prod), daftar Web Platform Appwrite, verifikasi `after()`, dan smoke test.
 
+> **Status 2026-12-18.** Runbook ini adalah riwayat Fase 1 (Appwrite masih backend) dengan bagian DNS/domain yang sudah dikoreksi. Kenyataan sekarang: nameserver `marketiv.id` = **Hostinger** (`pixel.dns-parking.com`, `byte.dns-parking.com`); record diedit di **hPanel Hostinger > Domains > DNS**, **bukan** Appwrite Console. Akun Appwrite prod hilang, jadi semua langkah Appwrite (Web Platform, custom domain API, Appwrite Sites) tidak berlaku. Situs LAMA Next.js masih live di `marketiv.id`/`www` (Hostinger hcdn, sertifikat kedaluwarsa 2026-10-28); `staging.marketiv.id` dan `finance.marketiv.id` juga masih di hosting lama dan tetap ke sana kecuali pemilik memutuskan lain. Kedua site Netlify belum punya domain kustom. Urutan go-live yang berlaku: [../10-cutover.md](../10-cutover.md) (snapshot zona 20 record di §6 dokumen itu).
+
 Keputusan pemilik 2026-11-08: domain staging memakai **branch subdomain Netlify** di bawah `marketiv.id` (`staging.marketiv.id` dan `staging.admin.marketiv.id`), bukan `marketiv-dev.my.id`. Alasannya ada di [§4](#4-kenapa-staging-pindah-ke-stagingmarketivid).
 
 ---
@@ -21,13 +23,13 @@ Keputusan pemilik 2026-11-08: domain staging memakai **branch subdomain Netlify*
 | URL branch | `staging--marketiv-production.netlify.app`, `migrasi-supabase--marketiv-production.netlify.app` | `staging--marketiv-admin.netlify.app`, `migrasi-supabase--marketiv-admin.netlify.app` |
 | Domain prod (target) | `marketiv.id` (+ `www`) | `admin.marketiv.id` |
 | Domain staging (target) | `staging.marketiv.id` | `staging.admin.marketiv.id` |
-| Appwrite API prod | `https://api.marketiv.id/v1` | `https://api-admin.marketiv.id/v1` |
+| Appwrite API prod (usang) | `https://api.marketiv.id/v1` | `https://api-admin.marketiv.id/v1` |
 | Appwrite API staging (target) | `https://api-staging.marketiv.id/v1` | `https://api-admin-staging.marketiv.id/v1` |
 | Appwrite API staging (sekarang) | `https://api.marketiv-dev.my.id/v1` | `https://api-admin.marketiv-dev.my.id/v1` |
 
 Project Appwrite: produksi `6a8c45ef0023ae195594`, staging `69f9d45b00315cb0ec2f`. Database ID keduanya `6a4c8598001da3b0d7f0`.
 
-**DNS `marketiv.id` dikelola Appwrite**, bukan Hostinger. Registrar-nya Hostinger, tetapi nameserver domain = `ns1.appwrite.zone` / `ns2.appwrite.zone`. Semua record DNS di runbook ini diubah di **Appwrite Console → Domains → marketiv.id**. Zona DNS di hPanel Hostinger tidak aktif, jadi mengubahnya tidak berpengaruh.
+**DNS `marketiv.id` dikelola Hostinger** (registrar dan nameserver: `pixel.dns-parking.com` / `byte.dns-parking.com`; dikoreksi 2026-12-18, sebelumnya tertulis `ns1/ns2.appwrite.zone`). Semua record DNS di runbook ini diubah di **hPanel Hostinger → Domains → `marketiv.id` → DNS**. Jangan memakai Appwrite Console untuk DNS.
 
 ---
 
@@ -140,7 +142,7 @@ Tanda 🧑 = dikerjakan pemilik di dashboard. Tanda 🤖 = bisa dikerjakan sesi 
 6. 🧑 **Visitor access.** Saat ini kedua situs memakai *Netlify team login* untuk **semua** deploy, termasuk produksi (pengunjung melihat 401). Biarkan dulu sampai langkah C.3.
 7. 🧑 Setelah langkah 1–5, Trigger deploy branch `migrasi-supabase` di kedua situs (gratis, branch deploy) dan cek build log. Branch ini sudah berisi `netlify.toml` dan fix build admin. `staging` baru bisa di-build dengan benar setelah `migrasi-supabase` di-merge ke `staging`.
 
-### B. Domain staging
+### B. Domain staging (riwayat; **tidak dijalankan**, lihat catatan status)
 
 Prasyarat: langkah A selesai dan branch deploy `staging` hijau di kedua situs.
 
@@ -150,7 +152,7 @@ Prasyarat: langkah A selesai dan branch deploy `staging` hijau di kedua situs.
    - `marketiv-production` → Domain management → Add a domain → `marketiv.id`, jadikan primary. Netlify akan menampilkan *Awaiting External DNS*; itu normal.
    - `marketiv-admin` → Add a domain → `admin.marketiv.id`, jadikan primary.
 3. 🧑 **Netlify → branch subdomain.** Di kedua situs: Domain management → Branch subdomains → New subdomain → branch `staging`.
-4. 🧑 **Appwrite Console → Domains → marketiv.id → tambah record:**
+4. 🧑 **hPanel Hostinger → DNS → tambah record** (rencana lama, tidak dijalankan; `staging` masih di hosting lama, keputusan pemilik):
 
    | Nama | Tipe | Nilai |
    |---|---|---|
@@ -171,12 +173,12 @@ Prasyarat: langkah A selesai dan branch deploy `staging` hijau di kedua situs.
 
 Prasyarat: smoke test staging lulus.
 
-1. 🧑 **H-1:** catat semua record DNS `marketiv.id` yang ada sekarang (apex, `www`, `admin`, `api`, `api-admin`, dan lainnya) sebagai bahan rollback. Turunkan TTL record apex, `www`, dan `admin` ke 300 detik bila Appwrite DNS mengizinkan.
-2. 🧑 **Appwrite produksi → Web Platform:** pastikan `marketiv.id`, `www.marketiv.id`, `admin.marketiv.id` ada. Tambahkan `marketiv-production.netlify.app` dan `marketiv-admin.netlify.app` untuk uji sebelum DNS pindah.
-3. 🧑/🤖 **Netlify visitor access:** ubah *Netlify team login* menjadi **non-production deploys only** di kedua situs, supaya produksi bisa dibuka publik. Preview dan staging tetap terlindungi. Bisa dilakukan lewat Netlify MCP (`update-visitor-access-controls`, `appliesTo: non-production-projects`).
-4. 🧑 **Deploy produksi** commit `production` terbaru di kedua situs (2 × 15 kredit). Uji di `https://marketiv-production.netlify.app` dan `https://marketiv-admin.netlify.app`.
+1. 🧑 **H-1:** catat semua record DNS `marketiv.id` di hPanel Hostinger sebagai bahan rollback (snapshot 20 record: [../10-cutover.md §6](../10-cutover.md#6-dns-snapshot-zona-hostinger-dan-changeset-go-live)). TTL apex (`ALIAS`) dan `www` sudah 300 detik.
+2. ~~Appwrite produksi → Web Platform~~ **Tidak berlaku** (Appwrite hilang). Gantinya: tambahkan domain kustom ke kedua site Netlify (tanpa ubah DNS) dan, untuk QA di permalink, Redirect URL sementara di Supabase Auth prod (`../10-cutover.md` langkah 11 dan 26).
+3. 🧑/🤖 **Netlify visitor access (X1):** saat ini *Netlify team login* aktif pada **semua** context (publik 401). Ubah menjadi **non-production deploys only** di kedua situs **pada langkah go-live** (`../10-cutover.md` langkah 29), supaya produksi bisa dibuka publik. Preview dan staging tetap terlindungi. Bisa lewat Netlify MCP (`update-visitor-access-controls`, `appliesTo: non-production-projects`).
+4. 🧑 **Deploy produksi** commit `production` terbaru di kedua situs (2 × 15 kredit). **Stop auto publishing dulu** (Auto publishing saat ini AKTIF), env Production harus sudah diganti ke Supabase prod + Midtrans production. Uji lewat permalink deploy (belum dipublish).
    > Setelah domain utama di-set (langkah B.2), Netlify bisa mengalihkan URL `*.netlify.app` produksi ke domain utama. Bila begitu, uji lewat permalink deploy (`https://<deploy-id>--marketiv-production.netlify.app`).
-5. 🧑 **Ganti record DNS** di Appwrite Console → Domains → marketiv.id. **Jangan sentuh** `api`, `api-admin`, `api-staging`, `api-admin-staging`, MX, SPF, DKIM, dan DMARC.
+5. 🧑 **Ganti record DNS** di hPanel Hostinger → DNS `marketiv.id`. **Jangan sentuh** MX, SPF, DKIM (Hostinger Mail dan Mailtrap), DMARC, `autodiscover`, `autoconfig`, `ftp`, `staging`, `finance`. Nilai target Netlify per record: changeset DNS go-live (disusun terpisah; `TBD-S-H` di `../10-cutover.md` §6). Bagan di bawah = rencana Fase 1, **dipertahankan hanya sebagai riwayat**:
 
    | Nama | Tipe | Nilai baru |
    |---|---|---|
@@ -184,21 +186,21 @@ Prasyarat: smoke test staging lulus.
    | `www` | CNAME | `marketiv-production.netlify.app` |
    | `admin` | CNAME | `marketiv-admin.netlify.app` |
 
-   Hapus record lama untuk nama yang sama (yang mengarah ke Appwrite Sites). Bila ada record **CAA**, pastikan `letsencrypt.org` diizinkan.
+   Ganti record lama untuk nama yang sama (apex `ALIAS` ke `marketiv.id.cdn.hstgr.net`, `www` CNAME ke `www.marketiv.id.cdn.hstgr.net`). `admin` belum ada (NXDOMAIN): dibuat baru. Bila ada record **CAA**, pastikan `letsencrypt.org` diizinkan.
 6. 🧑 Tunggu sertifikat HTTPS Netlify aktif untuk `marketiv.id`, `www.marketiv.id`, `admin.marketiv.id`. Aktifkan *Force HTTPS*.
-7. 🧑 Smoke test produksi (§8). Login prod tidak berubah karena host app (`marketiv.id`) dan host API (`api.marketiv.id`) sama seperti sebelumnya.
-8. **Rollback:** kembalikan record DNS dari catatan langkah C.1. Appwrite Sites masih hidup selama 7 hari stabil (langkah D).
+7. 🧑 Smoke test produksi (§8; daftar lengkap di `../10-cutover.md` §7). Backend = Supabase (host API `*.supabase.co`), bukan `api.marketiv.id`.
+8. **Rollback:** kembalikan record DNS ke snapshot zona (`../10-cutover.md` §6 dan §9) dan batalkan publish (Visitor access kembali ke login tim). Tidak ada Appwrite Sites untuk dihidupkan lagi.
 
 ### D. Tertunda
 
 - 🧑/🤖 **Ukur kredit** di Team → Usage pada **2026-11-15** atau 7 hari setelah domain prod pindah. Tulis pemakaian dan perkiraan bulanan di `progress/fase-01.md`.
-- 🧑 **Matikan Appwrite Sites** (user dan admin, staging dan prod) setelah domain prod stabil **7 hari** di Netlify. Jangan menghapus custom domain API (`api.*`), karena backend masih Appwrite.
-- 🧑 Hapus situs Node.js lama di Hostinger (`marketiv.id`, `staging.marketiv.id`, `finance.marketiv.id`) bila memang tidak dipakai. Situs itu tidak menerima trafik karena nameserver domain ada di Appwrite.
-- Fase 10/11: DNS `marketiv.id` ada di Appwrite. Sebelum Appwrite dilepas total, nameserver harus dipindah (ke Netlify DNS atau DNS Hostinger) dan semua record disalin. Lihat "Isu untuk fase lain" di log Fase 1.
+- ~~Matikan Appwrite Sites~~ **Tidak berlaku** (akun Appwrite hilang).
+- 🧑 Situs Node.js LAMA di Hostinger (`marketiv.id`, `www`, `staging.marketiv.id`, `finance.marketiv.id`) **masih live** dan melayani trafik karena nameserver = Hostinger (koreksi dari catatan lama yang menyebut tidak menerima trafik). `marketiv.id`/`www` beralih ke Netlify saat go-live; nasib `staging`/`finance` = keputusan pemilik (K2 di `../10-cutover.md`).
+- Pemindahan nameserver **tidak perlu**: DNS sudah di Hostinger. Tidak ada langkah "salin zona ke DNS baru".
 
 ---
 
-## 6. Web Platform / allowed origin Appwrite
+## 6. Web Platform / allowed origin Appwrite (usang: tidak berlaku, akun Appwrite hilang; dipertahankan sebagai riwayat Fase 1)
 
 Appwrite Console → project → Overview → Platforms → Add platform → Web.
 

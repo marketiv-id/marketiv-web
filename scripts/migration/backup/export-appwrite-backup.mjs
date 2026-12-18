@@ -15,22 +15,34 @@
  *
  * Env:
  *   APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID, APPWRITE_API_KEY, APPWRITE_DATABASE_ID   (produksi, key read-only)
- *   BACKUP_PASSWORD   kata sandi arsip (wajib, kecuali --no-encrypt)
+ *   BACKUP_PASSWORD   kata sandi arsip, min. 12 karakter, tanpa baris baru (wajib, kecuali --no-encrypt)
+ *   SEVENZIP_BIN      (opsional) path biner 7za; default biner dari paket 7zip-bin
+ *
+ * Kata sandi TIDAK PERNAH masuk argv 7za (argv terlihat di daftar proses, `ps`/`/proc/<pid>/cmdline`, oleh user lain di
+ * mesin yang sama). Caranya: 7za dipanggil dengan `-p` TANPA nilai, sehingga ia menanyakan kata sandi lewat stdin;
+ * skrip mengirimnya lewat pipa stdin (spawnSync input). Satu nilai di env proses induk hanya terbaca pemilik proses.
+ * Uji buka/tes memakai prompt yang sama (`t`/`x` tanpa -p; 7za bertanya sendiri untuk arsip terenkripsi).
+ * Setelah dibuat, arsip DIVERIFIKASI: terbuka dengan kata sandi benar, ditolak dengan kata sandi salah, dan ditolak
+ * tanpa kata sandi (nama file ikut terenkripsi). Pemeriksaan terakhir wajib: 7za 16.02 (bawaan 7zip-bin) membuat arsip
+ * TANPA enkripsi secara diam-diam bila stdin kosong (EOF), jadi tanpa verifikasi itu backup bisa tak terenkripsi.
  *
  * Opsi:
  *   --endpoint <url>   timpa APPWRITE_ENDPOINT (mis. https://sgp.cloud.appwrite.io/v1 bila custom domain diblok)
  *   --out-dir <dir>    folder hasil, WAJIB di luar repo (default: ./backup-out dari folder saat ini; ditolak bila di dalam repo)
  *   --no-encrypt       hanya untuk uji: tulis folder mentah tanpa membuat arsip
+ *   --self-test-archive  uji pembuatan+verifikasi arsip terenkripsi dengan DATA DUMMY; tidak menyentuh Appwrite/jaringan,
+ *                        tidak butuh env Appwrite (butuh BACKUP_PASSWORD)
  *
  * Jalankan (di sesi cloud butuh proxy):
  *   cd scripts/migration/backup && npm ci
  *   NODE_USE_ENV_PROXY=1 node export-appwrite-backup.mjs --out-dir /path/di/luar/repo
  *
- * Buka arsip: `7z x marketiv-appwrite-backup-<waktu>.7z` lalu masukkan kata sandi, atau klik dua kali di file manager.
+ * Buka arsip: `7z x marketiv-appwrite-backup-<waktu>.7z` lalu masukkan kata sandi di prompt, atau klik dua kali di file manager.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import os from "node:os";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -40,6 +52,63 @@ const arg = (name) => {
 };
 const NO_ENCRYPT = process.argv.includes("--no-encrypt");
 
+// ---- Arsip terenkripsi: kata sandi hanya lewat stdin 7za, tidak pernah argv ----
+function sevenZipPath() {
+  const p = process.env.SEVENZIP_BIN || require("7zip-bin").path7za;
+  try {
+    fs.chmodSync(p, 0o755);
+  } catch {
+    /* biner sistem milik root: abaikan */
+  }
+  return p;
+}
+function assertPassword(pw) {
+  if (!pw || pw.length < 12) throw new Error("BACKUP_PASSWORD minimal 12 karakter.");
+  if (/[\r\n\0]/.test(pw)) throw new Error("BACKUP_PASSWORD tidak boleh berisi baris baru/NUL (dibaca per baris dari stdin).");
+}
+/** Jalankan 7za; `stdin` dikirim lewat pipa. Mengembalikan exit code (tanpa pernah menaruh kata sandi di argv). */
+function sz(args, stdin) {
+  const r = spawnSync(sevenZipPath(), args, { input: stdin ?? "", stdio: ["pipe", "ignore", "ignore"] });
+  if (r.error) throw r.error;
+  return r.status;
+}
+function createEncryptedArchive(sourceGlob, archive, password) {
+  assertPassword(password);
+  // `-p` tanpa nilai => 7za bertanya kata sandi + konfirmasi (2 baris) dari stdin.
+  const rc = sz(["a", "-t7z", "-mhe=on", "-p", archive, sourceGlob], `${password}\n${password}\n`);
+  if (rc !== 0) throw new Error(`7za a gagal (exit ${rc})`);
+  verifyEncryptedArchive(archive, password);
+}
+function verifyEncryptedArchive(archive, password) {
+  // `t` tanpa -p: untuk arsip terenkripsi 7za bertanya kata sandi dari stdin.
+  if (sz(["t", archive], `${password}\n`) !== 0) throw new Error("Verifikasi arsip gagal: tidak terbuka dengan kata sandi yang benar.");
+  if (sz(["t", archive], "kata-sandi-salah-xyz\n") === 0) throw new Error("Verifikasi arsip gagal: terbuka dengan kata sandi SALAH.");
+  if (sz(["l", archive], "") === 0) throw new Error("Verifikasi arsip gagal: arsip terbuka TANPA kata sandi (tidak terenkripsi / nama file terbuka). Dibatalkan.");
+}
+
+if (process.argv.includes("--self-test-archive")) {
+  const pw = process.env.BACKUP_PASSWORD;
+  assertPassword(pw);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "appwrite-backup-selftest-"));
+  try {
+    const src = path.join(tmp, "src", "tables");
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, "dummy.json"), JSON.stringify([{ $id: "dummy-1", email: "dummy@example.invalid" }]));
+    fs.writeFileSync(path.join(tmp, "src", "manifest.json"), "{}");
+    const archive = path.join(tmp, "dummy.7z");
+    createEncryptedArchive(`${path.join(tmp, "src")}/*`, archive, pw);
+    const out = path.join(tmp, "out");
+    fs.mkdirSync(out);
+    if (sz(["x", `-o${out}`, archive], `${pw}\n`) !== 0) throw new Error("ekstrak gagal");
+    const got = fs.readFileSync(path.join(out, "tables", "dummy.json"), "utf8");
+    if (!got.includes("dummy-1")) throw new Error("isi hasil ekstrak tidak cocok");
+    console.log("self-test arsip: LULUS (buat, verifikasi terenkripsi, ekstrak; kata sandi hanya lewat stdin)");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  process.exit(0);
+}
+
 const need = ["APPWRITE_PROJECT_ID", "APPWRITE_API_KEY", "APPWRITE_DATABASE_ID"];
 if (!NO_ENCRYPT) need.push("BACKUP_PASSWORD");
 const missing = need.filter((n) => !process.env[n]);
@@ -47,6 +116,8 @@ if (missing.length) throw new Error(`Env wajib belum diset: ${missing.join(", ")
 
 const ENDPOINT = (arg("--endpoint") || process.env.APPWRITE_ENDPOINT || "https://sgp.cloud.appwrite.io/v1").replace(/\/+$/, "");
 const PROJECT = process.env.APPWRITE_PROJECT_ID;
+if (!/^https:\/\/([a-z0-9-]+\.)*cloud\.appwrite\.io(\/|$)/.test(ENDPOINT)) { console.error("APPWRITE_ENDPOINT harus https://<region>.cloud.appwrite.io"); process.exit(3); }
+if (PROJECT !== "6a8c45ef0023ae195594") { console.error("APPWRITE_PROJECT_ID bukan project produksi yang diizinkan (6a8c45ef0023ae195594)"); process.exit(3); }
 const KEY = process.env.APPWRITE_API_KEY;
 const DB = process.env.APPWRITE_DATABASE_ID;
 
@@ -145,11 +216,8 @@ if (NO_ENCRYPT) {
   process.exit(0);
 }
 
-// Arsip terenkripsi
-const sevenZip = require("7zip-bin").path7za;
-fs.chmodSync(sevenZip, 0o755);
+// Arsip terenkripsi (kata sandi via stdin; diverifikasi di createEncryptedArchive)
 const archive = path.join(outRoot, `${name}.7z`);
-execFileSync(sevenZip, ["a", "-t7z", "-mhe=on", `-p${process.env.BACKUP_PASSWORD}`, archive, `${work}/*`], { stdio: "ignore" });
-execFileSync(sevenZip, ["t", `-p${process.env.BACKUP_PASSWORD}`, archive], { stdio: "ignore" }); // uji buka dengan kata sandi
+createEncryptedArchive(`${work}/*`, archive, process.env.BACKUP_PASSWORD);
 fs.rmSync(work, { recursive: true, force: true }); // hapus folder mentah; yang tersisa hanya arsip terenkripsi
 console.log(JSON.stringify({ archive, sizeBytes: fs.statSync(archive).size, manifest }, null, 2));

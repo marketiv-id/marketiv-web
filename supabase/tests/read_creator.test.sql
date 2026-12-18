@@ -111,7 +111,7 @@ insert into public.transactions (user_id, amount, type, reference_id, reference_
 select is(
   public.creator_dashboard_summary('cccccccc-0000-0000-0000-000000000001'),
   jsonb_build_object(
-    'availableJobsCount', 2,          -- camp-open + camp-slot
+    'availableJobsCount', 1,          -- camp-slot saja (claim_limit 0 = tidak menerima klaim, 0030)
     'activeJobsCount', 1,             -- cl-1 claimed
     'pendingSubmissionsCount', 1,
     'balance', 150000,
@@ -134,8 +134,8 @@ select is(
 );
 select is(
   (public.creator_dashboard_summary('eeeeeeee-0000-0000-0000-000000000009')->>'availableJobsCount')::int,
-  3,
-  'kreator tanpa klaim melihat semua campaign aktif yang punya slot'
+  1,
+  'kreator tanpa klaim melihat campaign aktif yang punya slot (claim_limit 0 tidak dihitung, 0030)'
 );
 
 -- ── creator_negotiation_rows ────────────────────────────────────────────────

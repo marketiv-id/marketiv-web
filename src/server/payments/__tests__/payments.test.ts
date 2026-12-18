@@ -41,22 +41,63 @@ describe("createPayment", () => {
     const db = setup(row());
     const fetchImpl = snapOk();
     const res = await createPayment(
-      { db: db as never, userId: ME, midtrans, feeRate: 0.02, fetchImpl: fetchImpl as unknown as typeof fetch },
+      { db: db as never, userId: ME, midtrans, fetchImpl: fetchImpl as unknown as typeof fetch },
       { purpose: "order", orderId: "o1", amount: 150000, finishUrl: "https://app/finish" },
     );
     expect(res).toEqual({ paymentId: "p1", gateway: "midtrans", snapToken: "tok", redirectUrl: "https://snap/r", status: "pending" });
     expect(db.rpc).toHaveBeenCalledWith("create_payment", {
-      p_user_id: ME, p_purpose: "order", p_amount: 150000, p_order_id: "o1", p_campaign_id: null, p_fee_rate: 0.02,
+      p_user_id: ME, p_purpose: "order", p_amount: 150000, p_order_id: "o1", p_campaign_id: null,
     });
     expect(db.rpc).toHaveBeenCalledWith("attach_payment_gateway", { p_payment_id: "p1", p_snap_token: "tok", p_redirect_url: "https://snap/r" });
     expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body)).transaction_details)
       .toEqual({ order_id: "ord-p1", gross_amount: 150000 });
   });
 
+  it("M-005: fee rate tidak dikirim dari app dan env FEE_RATE diabaikan (DB satu-satunya sumber)", async () => {
+    vi.stubEnv("FEE_RATE", "0.5");
+    try {
+      const db = setup(row({ purpose: "campaign", orderId: null, campaignId: "c1", totalAmount: 102000, gatewayReference: "cmp-p1" }));
+      await createPayment(
+        { db: db as never, userId: ME, midtrans, fetchImpl: snapOk() as unknown as typeof fetch },
+        { purpose: "campaign", campaignId: "c1", amount: 100000 },
+      );
+      const createArgs = (db.rpc as unknown as { mock: { calls: [string, Record<string, unknown>][] } }).mock.calls.find(
+        (c) => c[0] === "create_payment",
+      )?.[1];
+      expect(createArgs).toEqual({
+        p_user_id: ME, p_purpose: "campaign", p_amount: 100000, p_order_id: null, p_campaign_id: "c1",
+      });
+      expect(createArgs).not.toHaveProperty("p_fee_rate");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("M-006: payment tanpa token → 409 payment_preparing; setelah job expiry retry membuat payment & Snap baru", async () => {
+    const stuck = row({ reused: true });
+    let current: Record<string, unknown> = stuck;
+    const db = createFakeSupabase();
+    db.setRpc("create_payment", () => current);
+    db.setRpc("attach_payment_gateway", () => true);
+    const fetchImpl = snapOk();
+    const ctx = { db: db as never, userId: ME, midtrans, fetchImpl: fetchImpl as unknown as typeof fetch };
+    const body = { purpose: "order", orderId: "o1", amount: 150000 };
+
+    await expect(createPayment(ctx, body)).rejects.toMatchObject({ status: 409, extra: { reason: "payment_preparing" } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // Job expiry mengubah payment lama ke expired + melepas order_payment_key → RPC membuat payment baru.
+    current = row({ paymentId: "p2", gatewayReference: "ord-p2", reused: false });
+    const res = await createPayment(ctx, body);
+    expect(res).toMatchObject({ paymentId: "p2", snapToken: "tok", status: "pending" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(db.rpc).toHaveBeenCalledWith("attach_payment_gateway", { p_payment_id: "p2", p_snap_token: "tok", p_redirect_url: "https://snap/r" });
+  });
+
   it("payment pending dipakai ulang tanpa Snap baru", async () => {
     const db = setup(row({ reused: true, snapToken: "old", redirectUrl: "https://old" }));
     const fetchImpl = snapOk();
-    const res = await createPayment({ db: db as never, userId: ME, midtrans, feeRate: 0.02, fetchImpl: fetchImpl as unknown as typeof fetch },
+    const res = await createPayment({ db: db as never, userId: ME, midtrans, fetchImpl: fetchImpl as unknown as typeof fetch },
       { purpose: "order", orderId: "o1", amount: 150000 });
     expect(res).toMatchObject({ paymentId: "p1", snapToken: "old", reused: true });
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -64,20 +105,20 @@ describe("createPayment", () => {
 
   it("payment pending tanpa token → 409 payment_preparing", async () => {
     const db = setup(row({ reused: true }));
-    await expect(createPayment({ db: db as never, userId: ME, midtrans, feeRate: 0.02 }, { purpose: "order", orderId: "o1", amount: 150000 }))
+    await expect(createPayment({ db: db as never, userId: ME, midtrans }, { purpose: "order", orderId: "o1", amount: 150000 }))
       .rejects.toMatchObject({ status: 409, extra: { reason: "payment_preparing", paymentId: "p1" } });
   });
 
   it("sudah dibayar → 409 reason payment_already_paid", async () => {
     const db = setup(err("Order ini sudah dibayar.", "P0001", "payment_already_paid:p9"));
-    await expect(createPayment({ db: db as never, userId: ME, midtrans, feeRate: 0.02 }, { purpose: "order", orderId: "o1", amount: 150000 }))
+    await expect(createPayment({ db: db as never, userId: ME, midtrans }, { purpose: "order", orderId: "o1", amount: 150000 }))
       .rejects.toMatchObject({ status: 409, extra: { reason: "payment_already_paid", paymentId: "p9", status: "paid" } });
   });
 
   it("kepemilikan/validasi RPC → 403/404/400", async () => {
     for (const [code, status] of [["42501", 403], ["P0002", 404], ["22023", 400]] as const) {
       const db = setup(err("x", code));
-      await expect(createPayment({ db: db as never, userId: ME, midtrans, feeRate: 0.02 }, { purpose: "order", orderId: "o1", amount: 150000 }))
+      await expect(createPayment({ db: db as never, userId: ME, midtrans }, { purpose: "order", orderId: "o1", amount: 150000 }))
         .rejects.toMatchObject({ status });
     }
   });
@@ -86,7 +127,7 @@ describe("createPayment", () => {
     const db = setup(row());
     for (const body of [{ purpose: "topup", amount: 1 }, { purpose: "order", amount: 0, orderId: "o1" }, { purpose: "campaign", amount: 100 },
       { purpose: "order", amount: 1, orderId: "o1", finishUrl: "javascript:alert(1)" }]) {
-      await expect(createPayment({ db: db as never, userId: ME, midtrans, feeRate: 0.02 }, body)).rejects.toMatchObject({ status: 400 });
+      await expect(createPayment({ db: db as never, userId: ME, midtrans }, body)).rejects.toMatchObject({ status: 400 });
     }
     expect(db.rpc).not.toHaveBeenCalled();
   });
@@ -94,11 +135,11 @@ describe("createPayment", () => {
   it("Snap gagal: campaign → payment failed; order → tetap pending; keduanya 502", async () => {
     const failing = vi.fn(async () => new Response("{}", { status: 500 }));
     const dbC = setup(row({ purpose: "campaign", orderId: null, campaignId: "c1", gatewayReference: "cmp-p1" }));
-    await expect(createPayment({ db: dbC as never, userId: ME, midtrans, feeRate: 0.02, fetchImpl: failing as unknown as typeof fetch },
+    await expect(createPayment({ db: dbC as never, userId: ME, midtrans, fetchImpl: failing as unknown as typeof fetch },
       { purpose: "campaign", campaignId: "c1", amount: 100000 })).rejects.toMatchObject({ status: 502 });
     expect(dbC.rpc).toHaveBeenCalledWith("mark_payment_status", { p_payment_id: "p1", p_status: "failed" });
     const dbO = setup(row());
-    await expect(createPayment({ db: dbO as never, userId: ME, midtrans, feeRate: 0.02, fetchImpl: failing as unknown as typeof fetch },
+    await expect(createPayment({ db: dbO as never, userId: ME, midtrans, fetchImpl: failing as unknown as typeof fetch },
       { purpose: "order", orderId: "o1", amount: 150000 })).rejects.toBeInstanceOf(HttpError);
     expect(dbO.rpc).not.toHaveBeenCalledWith("mark_payment_status", expect.anything());
   });

@@ -49,7 +49,7 @@
 - **Refund/chargeback setelah paid** tidak lagi mengubah status menjadi `cancelled` diam-diam; dicatat + alert.
 - **`refund_escrow`** juga menandai order `cancelled`. Ledger reward berstatus `completed` (dulu `matured`; tidak ada pending balance lagi).
 - **Suspend/unsuspend wajib admin aktif** (function lama tidak mengecek pemanggil); admin tidak bisa men-suspend dirinya/admin lain. Sesi user yang di-suspend tidak dicabut (sama dengan lama) — semua route tulis menolak akun nonaktif.
-- **Fee rate**: escrow memakai `private.finance_settings.fee_rate` (DB, default 0.02); `create_payment` campaign memakai env `FEE_RATE` (default 0.02) untuk fee buyer-side — keduanya 0.02, tapi dua sumber. Lihat Isu terbuka.
+- **Fee rate**: escrow memakai `private.finance_settings.fee_rate` (DB, default 0.02); `create_payment` campaign dulu memakai env `FEE_RATE` untuk fee buyer-side (dua sumber); sejak M-005 (migration 0035) juga dari `finance_settings`. Lihat Isu terbuka.
 - **Penarikan UMKM**: sumber saldo cukup ledger `refund`; cabang lama "payment referenceType campaign" tidak pernah cocok (catatan Fase 2) sehingga tidak disalin.
 
 ## Hasil verifikasi
@@ -75,8 +75,8 @@
 ## Isu terbuka
 - **E2E Midtrans sandbox sungguhan belum dijalankan** — kunci sandbox belum ada. Langkah pemilik: (1) Netlify site `marketiv-production` → env untuk Deploy Previews + Branch deploys (BUKAN Production): `MIDTRANS_SERVER_KEY`, `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY`; (2) Midtrans Sandbox → Settings → Configuration → Payment Notification URL = `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`; (3) branch deploy saat ini dilindungi SSO tim Netlify (401) — Midtrans tidak bisa mengirim notifikasi sampai proteksi itu dibuka untuk path webhook/branch tersebut; (4) redeploy, lalu uji bayar order, top-up campaign, expire, cancel.
 - **Fixture staging tidak konsisten dengan ledger** (dibuat `make-fixture.ts` Fase 2): creator1 dan creator2 punya saldo 150.000 / pending 25.000 tanpa ledger yang cocok → `finance_reconciliation` menunjukkan selisih untuk 2 akun itu. Bukan bug kode (view justru menangkapnya). Fase 9: saldo hasil muat harus dibangun dari ledger; produksi sendiri 0.
-- **Dua sumber fee rate** (env `FEE_RATE` untuk fee buyer-side campaign, `private.finance_settings` untuk escrow). Usulan: `create_payment` memakai `public.get_fee_rate()`.
-- Payment order yang Snap-nya gagal tetap `pending` → retry mendapat `payment_preparing` tanpa batas waktu (perilaku lama). Usulan: job expiry/rekonsiliasi status Midtrans.
+- ~~**Dua sumber fee rate**~~ **Selesai (M-005, migration 0035):** `create_payment` membaca `private.finance_settings.fee_rate` (sama dengan `public.get_fee_rate()`); `p_fee_rate` usang dan diabaikan; route `/api/payments` tidak lagi memakai env `FEE_RATE`.
+- ~~Payment order yang Snap-nya gagal tetap `pending` → retry mendapat `payment_preparing` tanpa batas waktu.~~ **Selesai (M-006, migration 0034):** job pg_cron `expire-unattached-payments` (`*/10`) → `private.expire_unattached_payments()` mengubah payment Midtrans `pending` tanpa snap_token/redirect_url berumur > 15 menit menjadi `expired` dan melepas `order_payment_key` (UMKM bisa bayar ulang). Tidak menyentuh saldo/escrow; settlement Midtrans yang datang terlambat ditolak `not_pending` oleh `apply_payment_paid` dan dicatat `late_settlement` + alert admin. Total job cron kini 5; staging/prod perlu migration 0034.
 - Belum ada UI admin untuk suspend/KYC/banding (route + test sudah ada).
 - Validasi admin `invalid` atas deliverable yang sudah disetujui UMKM membuat escrow tetap `held`; penyelesaian (refund_escrow) saat ini keputusan manual admin — belum ada route admin untuk refund.
 
