@@ -8,9 +8,9 @@
 - Bukti dari minimal dua kali gladi resik.
 
 ## Skrip (`scripts/migration/`)
-1. [x] `export-appwrite.ts`: semua tabel ke `out/<table>.jsonl`, plus manifest berisi jumlah baris. Dari Fase 2, dimatangkan di sini. _(Fase 9: teruji mock + fixture; BELUM dijalankan terhadap Appwrite prod — lihat progress/fase-09.md)_
-2. [x] `export-storage.ts`: unduh semua file per bucket beserta metadata (owner dari `$permissions`, mime, size). _(teruji mock; belum terhadap Appwrite)_
-3. [x] `import-users.ts`: _(teruji port tiruan + Postgres lokal; login hash nyata belum diuji di GoTrue)_
+1. [x] `export-appwrite.ts`: semua tabel ke `out/<table>.jsonl`, plus manifest berisi jumlah baris. Dari Fase 2, dimatangkan di sini. _(teruji mock + fixture. Dijalankan terhadap Appwrite prod: TIDAK dan tidak akan, akun Appwrite prod hilang; jalur gantinya `import-backup.ts` dari backup 2026-10-31, lihat progress/fase-09.md)_
+2. [x] `export-storage.ts`: unduh semua file per bucket beserta metadata (owner dari `$permissions`, mime, size). _(teruji mock; tidak dijalankan terhadap Appwrite, akun hilang; file diambil dari backup lewat `import-backup.ts`)_
+3. [x] `import-users.ts`: _(teruji port tiruan, Postgres lokal, dan GoTrue staging asli: login hash kedua varian lulus lewat `login-hash-check.ts`. QA login akun migrasi nyata dengan password asli tetap milik pemilik)_
    - Buat `auth.users` lewat Admin API. Isi: email, `email_confirm` sesuai `emailVerification`, hash password sesuai hasil Spike 1, dan `app_metadata.role`.
    - Isi `legacy_user_map(legacy_id → uuid)`.
    - Idempoten: user yang sudah ada dilewati.
@@ -31,7 +31,7 @@
      | 6 | `validations`, `withdrawals`, `transactions` |
 
    - Pakai `COPY` atau batch insert. Baris yatim masuk tabel `migration_rejects` dan **tidak** dibuang diam-diam.
-5. [x] `copy-storage.ts`: _(teruji lokal; Storage API asli belum)_
+5. [x] `copy-storage.ts`: _(teruji lokal dan di Supabase staging dengan Storage API asli: 13 file, 13 URL ditulis ulang, gladi 1-3)_
    - Upload ulang ke `{bucket}/{new_user_id}/{legacy_file_id}.{ext}`.
    - Tulis ulang kolom URL yang cocok dengan pola `…/storage/buckets/{b}/files/{id}/view?project=…` ke URL publik Supabase atau ke referensi path untuk file privat. Kolomnya: `logo_url`, `avatar_url`, `banner_url`, `thumbnail_url`, `file_url`, `evidence_url_snapshot`.
    - Pindahkan file privat yang nyasar di `campaign-assets` ke bucket privat.
@@ -44,19 +44,21 @@
    - Jumlah file per bucket.
    - Semua URL di DB bisa di-resolve (HEAD 200).
    - **Satu selisih saja = NO-GO.**
-7. [x] Backup harian Supabase prod (pengganti backup otomatis yang tidak ada di plan Free): _(workflow + skrip + uji round-trip lokal lulus; secret/keypair age = PEMILIK; belum dijalankan di GitHub)_
+7. [x] Backup harian Supabase prod (pengganti backup otomatis yang tidak ada di plan Free): _(workflow + skrip + uji round-trip lokal lulus. Run GitHub manual 50206404778 sukses pada branch `fase-9-backup-fix`; dump + storage terenkripsi age terbukti terdekripsi oleh pemilik. Jadwal cron baru aktif bila workflow ada di branch default `staging` (PR oleh pemilik). Dijalankan terhadap prod setelah data dimuat, `10-cutover.md` langkah 23)_
    - Workflow GitHub Actions terjadwal: `pg_dump` lewat connection string dari secret repo.
    - Dump **wajib dienkripsi** (misalnya `age` dengan public key) sebelum diunggah sebagai artifact, karena repo publik dan artifact bisa diunduh siapa pun.
    - Retensi artifact dibatasi (misalnya 30 hari). Private key dekripsi hanya disimpan pemilik.
    - Uji restore dari backup ke Supabase staging minimal sekali sebelum cutover.
 
 ## Gladi resik
-- [ ] Gladi 1 di Supabase staging dengan salinan data prod terbaru. Catat durasi tiap skrip. _(BELUM di staging. Gladi LOKAL dengan fixture dan dengan backup prod 2026-10-31: GO; lihat progress/fase-09.md)_
-- [ ] Perbaiki temuan, lalu gladi 2 dari kondisi kosong (`supabase db reset` di staging).
-- [ ] QA penuh di preview staging, termasuk login memakai akun hasil migrasi dengan password lama (atau alur reset paksa bila memakai rencana B).
-- [ ] Tetapkan durasi jendela maintenance = durasi gladi × 1,5.
-- [x] Tulis runbook cutover final di `10-cutover.md`, berisi perintah persis dan siapa melakukan apa. _(selesai; kolom durasi/jendela maintenance masih `TBD-GLADI` sampai gladi staging nyata)_
+- [x] Gladi 1 di Supabase staging dengan data prod terbaru (= backup prod 2026-10-31, sumber final karena akun Appwrite prod hilang). Durasi tiap skrip tercatat. _(2026-12-18, jalur REST: GO; lihat progress/fase-09.md)_
+- [x] Perbaiki temuan, lalu gladi 2 dari kondisi kosong (`reset-target` di staging; **bukan** `supabase db reset --linked`). _(GO)_
+- [x] Gladi 3 di staging dengan DB URL (jalur pg penuh): **GO**, 12 cek PASS termasuk f (storage), h (yatim), k (health), total ≈ 65 dtk, volume sama (95 baris, 13 file). Hapus anotasi lama "BELUM" soal login hash GoTrue dan Storage API asli: keduanya sudah terbukti di staging.
+- [ ] QA penuh login memakai akun hasil migrasi dengan password asli: **milik pemilik**, dilakukan lewat deploy produksi Netlify yang belum dipublish (permalink) setelah data dimuat ke prod (`10-cutover.md` langkah 25-26). Alur reset paksa (rencana B) hanya bila login varian 1 gagal.
+- [x] Jendela maintenance: **ditetapkan ulang** di `10-cutover.md` §4. Karena prod dimuat sebelum go-live, jendela utama = propagasi DNS + penerbitan sertifikat Netlify, bukan freeze data. Rumus lama "gladi × 1,5" tidak berlaku (tidak ada freeze).
+- [x] Tulis runbook cutover final di `10-cutover.md`, berisi perintah persis dan siapa melakukan apa. _(ditulis ulang 2026-12-18 untuk skenario tanpa Appwrite hidup; semua angka gladi terisi)_
 
 ## Catatan keamanan data
 - Dump hasil export berisi PII dan hash password. Simpan terenkripsi, jangan di-commit, dan hapus setelah cutover + 30 hari.
-- API key Appwrite dan service role Supabase hanya ada di mesin operator saat migrasi berjalan.
+- Service role Supabase hanya ada di mesin operator saat migrasi berjalan. Appwrite prod tidak lagi dapat diakses, jadi tidak ada API key Appwrite yang dipakai.
+- Sumber data final = backup Appwrite 2026-10-31 (`~/Downloads/backup_marketiv`; izin folder asli sudah 700 dan berkas 600). Arsip terenkripsi final: `~/migration-data/archives/backup_marketiv-20261031.tar.age` (age ke public key pemilik; pemilik sudah menguji dekripsi: 58 berkas cocok manifest). Backup asli tetap dipakai skrip sampai muat data prod selesai; penghapusannya menunggu keputusan pemilik (X3).

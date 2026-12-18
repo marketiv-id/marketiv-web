@@ -1,381 +1,363 @@
-# Fase 10 — Cutover produksi
+# Fase 10 — Cutover produksi (skenario tanpa Appwrite hidup)
 
-**Bobot:** L. Dijalankan **satu kali**, dalam jendela maintenance.
+**Bobot:** L. Dijalankan **satu kali**. Ditulis ulang 2026-12-18 setelah akun Appwrite produksi hilang; versi lama (freeze Appwrite, export dari Appwrite, rollback ke Appwrite) sudah dibuang. Versi centang ringkas: [runbook/cutover-checklist.md](./runbook/cutover-checklist.md) (nomor langkah sama).
 
-> Dokumen ini final dari sesi Fase 9 (2026-12-17). Angka waktu (durasi tiap skrip, total gladi, jendela maintenance) sengaja `TBD-GLADI` dan diisi dari [progress/fase-09.md](./progress/fase-09.md) setelah dua gladi lulus. Versi centang ringkas: [runbook/cutover-checklist.md](./runbook/cutover-checklist.md) (mengacu ke nomor langkah di sini).
+## 0. Ringkasan alur dan cara memakai
 
-## 0. Cara memakai
+Appwrite produksi tidak bisa diakses. Sumber data final = backup 2026-10-31 (diputuskan pemilik; lihat [progress/fase-09.md](./progress/fase-09.md)). Karena itu urutannya dibalik dibanding rencana awal: data dimuat ke Supabase prod **sebelum** go-live, saat prod belum melayani trafik apa pun.
 
-| Istilah | Arti |
-|---|---|
-| **PEMILIK** | Aksi yang hanya bisa dilakukan pemilik: dashboard Supabase / Netlify / Midtrans / Google Cloud / Appwrite, DNS (Appwrite Console dan registrar Hostinger), secret GitHub, dan semua keputusan bisnis (plan, jadwal, GO/NO-GO, rollback). Sesi AI atau engineer tidak boleh mengerjakannya atas nama pemilik. |
-| **ENGINEER** | Menjalankan perintah di mesin operator (env rahasia dimuat dari file di luar repo) dan menulis ke `progress/fase-10.md`. Boleh pemilik sendiri, atau sesi Fase 10 sebagai pendamping. Tidak ada aksi produksi tanpa "ya" eksplisit pemilik per langkah. |
-| **OTOMATIS** | Berjalan sendiri tanpa tindakan manusia: `pg_cron`, build Netlify, workflow backup GitHub Actions. |
-| **T** | Hari cutover. **T0** = jam mulai jendela maintenance. **T_buka** = jam akses dibuka (maintenance dilepas). T-7 = tujuh hari sebelum T. |
-| **TBD-GLADI** | Angka yang diisi orkestrator/engineer dari `progress/fase-09.md` setelah gladi. Jangan ditebak. |
-| **TBD-JADWAL** | Tanggal dan jam T0, diputuskan PEMILIK (usulan: malam hari WIB, trafik terendah). |
-
-Kontrak skrip (`scripts/migration/`): flag bersama `--target local|staging`, `--run-dir` / `--run-id`, `--dry-run`, `--confirm-ref <ref>`, `--only`, `--batch-size`, `--resume`, `--limit`, `--require-empty`. Exit code: 0 ok, 1 reject/selisih (reconcile 1 = **NO-GO**), 2 salah pakai, 3 guard menolak, 4 jaringan/auth (aman diulang), 5 prasyarat, 130 interupsi.
-
-> **Status skrip.** `export-appwrite.ts` dan `export-storage.ts` sudah ada di repo. `import-users.ts`, `transform-load.ts`, `copy-storage.ts`, `reconcile.ts`, `reset-target.ts`, serta tooling backup (`scripts/migration/backup/` + workflow GitHub Actions + `runbook/backup-restore.md`) **disediakan Fase 9**. Perintah di bawah dirancang dari kontrak; cocokkan dengan README skrip final sebelum T-1.
->
-> **`--target prod` BELUM diimplementasikan** (`scripts/migration/lib/cli.ts` menolaknya dengan exit 2; guard di `lib/guard.ts` hanya mengenal ref staging terpin). Mengaktifkannya adalah **tugas Fase 10, dengan review khusus**: guard prod membaca ref terpin dari env `SUPABASE_PROD_REF` dan butuh **dua konfirmasi independen** (`--confirm-ref` **dan** satu mekanisme kedua, usulan: prompt interaktif mengetik ulang ref). Semua perintah `--target prod` di dokumen ini baru berlaku setelah itu. PEMILIK yang membuka guard dan mereview perubahannya; jangan dikerjakan sambil jalan di malam cutover.
-
-## 1. Fakta dan koreksi terhadap versi lama dokumen ini
-
-Hal yang berbeda dari rencana awal, diverifikasi terhadap repo pada 2026-12-17.
-
-| # | Versi lama / anggapan | Kenyataan | Akibat di runbook |
+| Tahap | Isi | Langkah | Dampak ke publik |
 |---|---|---|---|
-| 1 | Env Netlify prod berisi `CRON_SECRET` | **Tidak dipakai.** Semua job terjadwal berjalan murni di `pg_cron` (SQL `private.*`); tidak ada route `/api/cron/*` (lihat `env-inventory.md`). | `CRON_SECRET` dihapus dari prasyarat. Cron manual = SQL (tabel di bawah). |
-| 2 | Maintenance lewat env `MAINTENANCE_MODE=1` di deployment Appwrite lama | `grep -rn MAINTENANCE_MODE` (tanpa `node_modules`, `.next`, `.git`) hanya menemukan dokumen ini. **Kode belum ada**, dan app lama (Appwrite Sites) tidak bisa diubah tanpa membangun ulang codebase lama. | Maintenance disajikan oleh deploy Netlify baru. Implementasi = tugas Fase 10 (§5). Karena itu DNS pindah di **awal** jendela (§6). |
-| 3 | `/api/health` sebagai pengecualian maintenance | Hanya `/api/health/after` (probe `after()`) yang ada. | Route `/api/health` dibuat di Fase 10 (§5). |
-| 4 | Project Appwrite prod | **`6a8c45ef0023ae195594`** (dikunci di `lib/guard.ts`). Project `6a7c4a5d00027d86524c` **diabaikan** (tidak pernah dipakai). Default `00_BACKEND/appwrite.config.json` dan `00_BACKEND/appwrite/ops/client.mjs` menunjuk **staging** `69f9d45b00315cb0ec2f`. | Selalu set `APPWRITE_PROJECT_ID` eksplisit, termasuk saat menjalankan `audit-legacy-money-state.mjs`. |
-| 5 | Audit baseline Fase 0 masih berlaku | Baseline [audit/2026-10-25-appwrite-prod.md](./audit/2026-10-25-appwrite-prod.md) berumur **> 50 hari** (95 baris, 13 file, 15 user Auth). Org Appwrite turun ke plan Free 2026-11-08. | **Wajib audit ulang** (`export-appwrite --dry-run`, langkah 12) sebelum gladi nyata dan lagi di T-1. |
-| 6 | Appwrite "read-only 30 hari" sebagai fallback | Org Appwrite Free: bucket dan Function mungkin sudah hilang (catatan pemilik: tersisa 1 bucket, 2 Function). Project Free yang tidak aktif bisa di-pause. Rollback B tidak boleh bergantung pada Appwrite yang sehat. | Arsip dini (gladi 1) + arsip akhir (langkah 53). Batas rollback B 24 jam (§10). |
-| 7 | Prasyarat "Midtrans sandbox lulus E2E (Fase 8)" dianggap beres | Log Fase 8: E2E sandbox **belum** dijalankan (kunci sandbox, Notification URL, dan SSO branch deploy). `NEXT_PUBLIC_MIDTRANS_ENV` produksi saat ini `sandbox`. | Jadi prasyarat keras (langkah 9). |
-| 8 | Spike 1: "rencana B tidak diperlukan" | Hanya varian hash `m=7168,t=5,p=1` (2 user) yang pernah diuji login di Supabase. Varian `m=65536,t=4,p=3` (11 user) **belum**. | Uji sintetis di gladi (langkah 14) + smoke S5 + Plan B (§9). |
-| 9 | `09-migrasi-data.md` menulis laporan di `out/` | Kontrak baru: `$MIGRATION_DATA_ROOT/<run-id>/{export,storage,state,logs,reports,rejects}`. | Dokumen ini memakai layout run-dir. |
-| 10 | Merge `migrasi-supabase` ke `production` "belum di-deploy" (prompt Fase 10) | Production branch = `production`, auto-publish **tidak** dimatikan (runbook Fase 1): merge = publish. | Aktifkan **Stop auto publishing** dulu (langkah 18). |
-| 11 | Sentry memantau 2 jam pasca-buka | `sentry.client.config.ts` hanya di-import halaman contoh; Sentry browser tidak aktif (log Fase 1). | Pemantauan memakai log Netlify Functions + Supabase logs + `finance_reconciliation` (langkah 46-48). |
+| A. Persiapan | Supabase prod, Auth, SMTP, Midtrans, Netlify, snapshot DNS | 1-14 | Tidak ada (situs lama jalan seperti biasa) |
+| B. Muat data | `import-backup` → `import-users` → `transform-load` → `copy-storage` → `reconcile --cutover` (GO), dump manual | 15-24 | Tidak ada (prod belum dipakai siapa pun) |
+| C. Build + QA | Merge ke `production` dengan Auto publishing mati; QA lewat deploy produksi Netlify yang **belum dipublish** (permalink) | 25-27 | Tidak ada |
+| D. Go-live | Persetujuan "GO CUTOVER", publish kedua situs, Visitor access publik, ubah DNS, sertifikat, Force HTTPS, Midtrans, smoke, pantau 2 jam | 28-35 | Ya (jendela §4) |
+| E. Pasca | Pemantauan, cleanup, hapus dump | 36-42 | Normal |
 
-**Job `pg_cron` (cron manual = SQL, dijalankan di SQL Editor Supabase prod; nama diverifikasi dari migration 0022, 0023, 0026):**
+**Persetujuan.** Go-live (langkah 28 dan seterusnya) hanya dimulai setelah **pemilik mengetik "GO CUTOVER"** di chat dan **Sehan hadir** (kartu M-004). Tidak ada aksi produksi tanpa "ya" eksplisit pemilik per langkah yang menyentuh produksi, dan "GO CUTOVER" tidak menggantikan konfirmasi langkah destruktif lain.
 
-| Job (`cron.job.jobname`) | Jadwal | Fungsi | Cron manual |
-|---|---|---|---|
-| `expire-stale-claims` | `0 */6 * * *` | `private.expire_stale_claims()` (integer) | `select private.expire_stale_claims();` |
-| `auto-approve-orders` | `0 * * * *` | `private.auto_approve_orders()` (jsonb; **memindahkan uang** untuk order jatuh tempo) | `select private.auto_approve_orders();` |
-| `reconcile-release-escrow` | `*/15 * * * *` | `private.reconcile_release_escrow()` (jsonb) | `select private.reconcile_release_escrow();` |
-| `fee-rate-flip` | `0 0 * * *` | `private.fee_rate_flip_check()` (jsonb; hanya notifikasi admin) | `select private.fee_rate_flip_check();` |
+### Peran
 
-Total harus **4 job aktif** setelah semua migration diterapkan (migration 0027-0032 tidak menambah job).
+| Kode | Siapa | Tugas |
+|---|---|---|
+| **PEM** | Pemilik (Angkasa) | Dashboard Supabase / Netlify / Midtrans / Google Cloud / GitHub, **DNS di hPanel Hostinger**, secret, semua keputusan (plan, jadwal, GO/NO-GO, rollback), mengetik "GO CUTOVER". Tidak ada agen yang boleh melakukannya atas nama pemilik. |
+| **ORK** | Orkestrator | Memegang rencana dan urutan, menerima laporan sub agen, meminta persetujuan pemilik, menggabungkan PR, mencatat bukti di `progress/fase-10.md`. Tidak mengetik secret. |
+| **SUB** | Sub agen | Menjalankan perintah di mesin operator (env rahasia dimuat dari berkas di luar repo, tanpa echo), verifikasi SQL/`dig`/`curl`, menulis laporan tanpa PII. Hanya bergerak ke prod setelah "ya" pemilik untuk langkah itu. |
+| **SEH** | Sehan | **Wajib hadir** saat go-live (langkah 28-35, kartu M-004): ikut memverifikasi smoke test dan perbandingan DNS sebagai pemeriksa kedua. Peran rinci mengikuti kartu M-004. |
 
-## 2. Prasyarat (go/no-go H-1, langkah 23)
+Istilah: **T0** = jam pemilik mengetik "GO CUTOVER" (langkah 28). **T_dns** = jam record DNS diubah (langkah 30). **T_buka** = jam sertifikat valid dan smoke produksi lulus (langkah 34). **TBD-S-H** = nilai target Netlify yang disusun sub agen S-H di changeset DNS go-live (lihat [§6](#6-dns-snapshot-zona-hostinger-dan-changeset-go-live)); **TBD-JADWAL** = tanggal/jam T0, diputuskan pemilik.
 
-Semua wajib terpenuhi. Bukti dicatat di `progress/fase-10.md`.
+Kontrak skrip (`scripts/migration/`): flag bersama `--target local|staging|prod`, `--run-dir` / `--run-id`, `--dry-run`, `--confirm-ref <ref>`, `--only`, `--batch-size`, `--resume`, `--limit`, `--require-empty`, `--allow-reject tabel:alasan`. Exit code: 0 ok, 1 reject/selisih (reconcile 1 = **NO-GO**), 2 salah pakai, 3 guard menolak, 4 jaringan/auth (aman diulang), 5 prasyarat, 130 interupsi. **`--target prod` belum diimplementasikan pada commit ini** (`lib/cli.ts` menolaknya; guard hanya mengenal ref staging terpin). Pengaktifannya = tugas terpisah dengan review khusus pemilik (langkah 10); semua perintah `--target prod` di bawah baru berlaku setelah itu digabung.
 
-### 2.1 Plan Supabase prod: Free vs Pro
+## 1. Fakta lapangan dan keputusan
 
-Keputusan pemilik 2026-10-31: **semua layanan plan gratis**. Upgrade ke Pro adalah keputusan PEMILIK (berbayar) dan tidak diambil oleh dokumen ini. Dampak pilihan:
+Diverifikasi 2026-12-18 (sumber: brief orkestrator; DNS publik dicek dengan `dig`).
 
-| Aspek | Free (default) | Pro | Akibat untuk cutover |
-|---|---|---|---|
-| Backup otomatis | **Tidak ada** | Ada (retensi terbatas; PITR add-on) | Free: backup harian terenkripsi GitHub Actions **wajib aktif dan uji restore lulus** sebelum T0 (langkah 10). Titik pulih pasca-load dibuat manual (langkah 39). |
-| Jeda otomatis (pause) | Project tidak aktif ±1 minggu di-pause | Tidak | Prod harus aktif harian. Setelah T, cek status project tiap hari (langkah 47). Pause = outage; restore dari dashboard (PEMILIK). |
-| Batas ukuran file | 50 MB global (500 MB `deliverables` tidak bisa) | Dapat dinaikkan | Tidak menghalangi migrasi (file terbesar 0,91 MB pada baseline). |
-| Leaked password protection | Tidak tersedia (WARN advisor diterima, Fase 3) | Tersedia | Diterima sebagai risiko yang diketahui. |
-| Email Auth | SMTP bawaan hanya untuk anggota tim, 2 email/jam | Sama | **SMTP custom wajib** (langkah 6). |
-| Rate limit Auth per IP | Ada; semua request dari server Netlify (Ohio) terlihat satu IP | Dapat disetel | Naikkan batas (langkah 5). |
-| SLA | Tidak ada | Ada | Diterima (README). |
-| Izin komersial plan Free | **Belum diverifikasi** dari ketentuan resmi (isu terbuka Fase 0) | Ya | PEMILIK memastikan sebelum T (langkah 1). Bila tidak mengizinkan, cutover ditunda atau plan diubah (keputusan PEMILIK). |
-| Kuota lain (ukuran DB, storage, egress, MAU) | Mengikuti halaman harga Supabase saat ini | Lebih besar | PEMILIK mencocokkan dengan data nyata (baseline 95 baris, 13 file, 15 user) di langkah 1. Tidak ada angka kuota yang dianggap benar di dokumen ini. |
+| # | Fakta | Akibat di runbook |
+|---|---|---|
+| F1 | Akun Appwrite produksi hilang; sumber data final = backup 2026-10-31 (15 auth, 14 users, 9 umkm, 4 creator, 6 campaign yang menjadi `draft`, 13 file; semua uang 0; `campaigns.budget` 50.000 tetap per keputusan D4; 2 reject yang sudah dijelaskan). Arsip terenkripsi final: `~/migration-data/archives/backup_marketiv-20261031.tar.age` (age ke public key pemilik, dekripsi sudah diuji pemilik: 58 berkas cocok manifest). Folder asli `~/Downloads/backup_marketiv` berizin 700/600 dan tetap dipakai skrip sampai muat data prod selesai; penghapusannya menunggu pemilik (X3). | Tidak ada export/freeze/audit ulang Appwrite. Sumber = `import-backup`. |
+| F2 | Situs LAMA Next.js live di `marketiv.id` dan `www.marketiv.id` (Hostinger hcdn) dengan sertifikat TLS **kedaluwarsa 2026-10-28**. `staging.marketiv.id` dan `finance.marketiv.id` juga di hosting lama (catatan: A `153.92.11.103`; lihat catatan di §6). | Situs lama sudah bermasalah sertifikat; peralihan DNS tidak memperburuk keadaan. `staging`/`finance` **tidak diubah** kecuali pemilik memutuskan lain (**K2**). |
+| F3 | `admin.marketiv.id` dan `midtrans-webhook.marketiv.id` **tidak ada** di DNS (NXDOMAIN); record `api*` hilang. | `admin` dibuat baru saat go-live. `midtrans-webhook` tidak dibuat: webhook memakai `https://marketiv.id/api/webhooks/midtrans`. Tidak ada record `api*` yang perlu dijaga. |
+| F4 | Nameserver domain **sekarang Hostinger** (`pixel.dns-parking.com`, `byte.dns-parking.com`). Zona = 20 record (snapshot di §6). Semua perubahan DNS lewat **hPanel Hostinger > Domains > DNS / Nameservers**. | Tidak ada langkah "pindahkan nameserver". MX/SPF/DKIM Hostinger dan Mailtrap **tidak boleh disentuh**. |
+| F5 | Netlify: kedua site (`marketiv-production`, `marketiv-admin`) belum punya domain kustom. **Visitor access** sekarang login tim Netlify untuk semua context (publik mendapat 401). **Auto publishing AKTIF**. Env Production masih berisi nilai Appwrite lama. | Domain kustom ditambahkan lebih dulu (langkah 11); **Stop auto publishing sebelum merge** ke `production` (langkah 12); env Production diganti sebelum build (langkah 11); Visitor access dibuat publik saat go-live (**X1**, langkah 29). |
+| F6 | Kunci Midtrans production lama **bocor di screenshot**. | Rotasi dulu (langkah 9) sebelum kunci dipakai di Netlify. Kunci lama tidak dipakai lagi. |
+| F7 | Supabase prod (`ysbarznhzltqvyzlduoo`, `ap-southeast-1`) plan **FREE**: tanpa backup harian/PITR, project dijeda otomatis bila tidak aktif. Kosong sebelum muat. | Mitigasi: backup GitHub age harian + dump manual sebelum go-live (langkah 23, 28). Upgrade plan = keputusan pemilik (**K1**). |
+| F8 | Supabase CLI **tidak terpasang** di mesin pemilik. | Migration diterapkan lewat `psql` atau Supabase MCP (langkah 3), bukan `supabase db push`. |
+| F9 | Tidak ada Appwrite hidup, jadi tidak ada sumber tulis yang harus dibekukan dan tidak ada fallback Appwrite. | Tidak ada mode maintenance (keputusan §4). Rollback = DNS + batalkan publish (§9). |
 
-Kuota project aktif Free = 2 (staging + prod). Jangan membuat project ketiga.
+**Risiko terterima (pemilik, tertulis di `progress/fase-10.md` sebelum langkah 28): data = snapshot 2026-10-31 (48+ hari pada 2026-12-18; makin tua sampai go-live). User yang mendaftar atau mengubah data sejak tanggal itu tidak ada di Supabase prod. Menurut pemilik data live sama dengan backup; `reconcile` hanya membandingkan dengan backup, bukan keadaan hidup.**
 
-### 2.2 Daftar prasyarat
+### Keputusan pemilik yang masih terbuka
+
+| ID | Keputusan | Default dokumen ini |
+|---|---|---|
+| K1 | Plan Supabase prod: tetap FREE atau upgrade Pro (berbayar) | FREE, dengan mitigasi backup (F7) |
+| K2 | `staging.marketiv.id` dan `finance.marketiv.id`: tetap menunjuk hosting lama, dipindah, atau dimatikan | Tetap di hosting lama |
+| K3 | Izin komersial plan FREE Supabase (belum diverifikasi dari ketentuan resmi) | Wajib terverifikasi sebelum langkah 28 |
+| K4 | Penyedia SMTP prod (record DKIM/return-path Mailtrap sudah ada di zona; SPF saat ini hanya mencakup Hostinger Mail) | Pemilik memilih; satu record SPF saja |
+| K5 | Midtrans saat go-live: production atau tetap sandbox | Production (kunci baru hasil rotasi) |
+| K6 | Nilai variabel bisnis (`FEE_RATE`, ToS, batas withdraw, ...): variabel global Appwrite tidak bisa dibaca lagi | Pakai default `env-inventory.md` kecuali pemilik menyebut nilai lain |
+| K7 | Penghapusan folder backup asli `~/Downloads/backup_marketiv` setelah muat prod selesai (X3) dan masa simpan arsip `.tar.age` | Hapus asli setelah langkah 22; simpan arsip |
+| K8 | Jadwal T0 (TBD-JADWAL) dan konfirmasi Sehan hadir | Diputuskan pemilik |
+| K9 | Penerimaan risiko snapshot 2026-10-31 (kotak di atas) | Wajib tertulis |
+| K10 | Kapan Auto publishing dinyalakan lagi setelah go-live | Tetap mati sampai pemilik memutuskan (hemat kredit, kontrol rilis) |
+| K11 | Plan B (reset paksa 11 akun hash varian 1) bila login varian 1 gagal (GO-B) | Hanya bila pemilik memilih eksplisit |
+
+## 2. Prasyarat go/no-go (langkah 27)
 
 | # | Prasyarat | Langkah |
 |---|---|---|
-| P1 | Project Supabase prod ada (`ap-southeast-1`), ref dicatat sebagai `SUPABASE_PROD_REF`, plan diputuskan, izin komersial terverifikasi | 1, 2 |
-| P2 | Semua migration (0001...0032) diterapkan; 4 job cron; 8 bucket; publikasi Realtime berisi `messages` dan `notifications`; advisor security + performance bersih (kecuali WARN leaked password yang diterima) | 3, 4 |
-| P3 | Auth prod: **confirm email OFF**, panjang password minimum 8, OTP 6 digit / 900 detik, Site URL + Redirect URL final, **SMTP prod** (SPF/DKIM/DMARC) + 4 template, rate limit dinaikkan, Google OAuth prod aktif | 5, 6, 7 |
-| P4 | `private.finance_settings` prod sesuai (fee_rate, fee_flip_threshold) dan `FEE_RATE` Netlify = nilai yang sama; variabel global Appwrite lama disalin bila berbeda dari default | 8 |
-| P5 | Midtrans: keputusan production vs sandbox; bila production, akun **disertifikasi/aktif**, kunci production siap; E2E sandbox (bayar order, top-up campaign, expire, cancel) lulus di staging; Notification URL lama dicatat | 9 |
-| P6 | Backup harian terenkripsi aktif, satu run sukses, **uji restore ke staging lulus** ([runbook/backup-restore.md](./runbook/backup-restore.md), disediakan Fase 9) | 10 |
-| P7 | Netlify: sisa kredit cukup (>= 120 sebelum T-2; rincian §6), env Production kedua site lengkap sesuai [env-inventory.md](./env-inventory.md) (checklist cutover), kredensial AI terisi, domain `marketiv.id` + `admin.marketiv.id` terpasang di site | 11 |
-| P8 | Audit ulang Appwrite prod selesai; selisih terhadap baseline 2026-10-25 dijelaskan dan diputuskan PEMILIK tertulis | 12 |
-| P9 | Kondisi Appwrite dicatat untuk rollback (Web Platform, Function, metode Auth, variabel global), record DNS lama + TTL, Notification URL Midtrans lama | 13 |
-| P10 | Dua gladi (staging, `kind` `rehearsal1` dan `rehearsal2`) dengan reconcile **nol selisih**, QA penuh di preview staging lulus, uji login hash varian 1 (sintetis) tercatat | 14 |
-| P11 | Jendela maintenance ditetapkan dari rumus §4 | 15 |
-| P12 | Kode Fase 10 siap: maintenance mode, `/api/health`, guard `--target prod` (review khusus) | 16, 17 |
-| P13 | Pengumuman maintenance terkirim >= T-3 | 19 |
-| P14 | Prod Supabase **kosong** (nol user Auth, nol baris tabel app) dan nol baris uji tersisa; tidak ada payment `pending`, tidak ada escrow `releasing`, tidak ada withdrawal `processing` di Appwrite (selesaikan dulu bila ada) | 25 |
-| P15 | Mesin operator siap: disk cukup (dump + file storage), Node >= 22.18, `npm ci` di `scripts/migration`, kunci `age` publik tersedia, env rahasia dimuat tanpa echo | 22 |
+| P1 | Project prod `ysbarznhzltqvyzlduoo` ada, plan diputuskan (K1), izin komersial terverifikasi (K3) | 1, 2 |
+| P2 | Migration 0001-0007 dan 0010-0032 terapan; 4 cron job; 8 bucket; Realtime berisi `messages`, `notifications`; advisor 0 lint kritis (WARN leaked password protection diterima: fitur Pro) | 3, 4 |
+| P3 | Auth prod: confirm email OFF, password minimum 8, OTP 6 digit/900 dtk, Site URL + Redirect URL final, SMTP prod (SPF/DKIM/DMARC) + 4 template, rate limit dinaikkan, Google OAuth prod aktif | 5, 6, 7 |
+| P4 | `private.finance_settings` prod dan `FEE_RATE` Netlify sama (K6) | 8 |
+| P5 | Midtrans: kunci production lama dirotasi, kunci production baru siap (K5), Notification URL lama dicatat | 9 |
+| P6 | Guard `--target prod` digabung, ditinjau pemilik, `npm test` di `scripts/migration` hijau | 10 |
+| P7 | Netlify: domain kustom terpasang di kedua site, env Production kedua site memakai Supabase prod + Midtrans production (tanpa Appwrite), Auto publishing mati, kredit cukup | 11, 12 |
+| P8 | Snapshot zona Hostinger tersimpan dan sama dengan `dig` | 13 |
+| P9 | Backup GitHub: workflow di branch default, secret terisi, run manual terhadap prod sukses, dekripsi terbukti oleh pemilik; dump manual pasca-load ada | 14, 23 |
+| P10 | Data prod dimuat: `reconcile --cutover --fail-on-warn` exit 0; verifikasi SQL cocok | 15-22 |
+| P11 | QA di deploy produksi Netlify yang belum dipublish lulus (login akun migrasi nyata = QA pemilik); hash varian 1 dan 2 login | 25, 26 |
+| P12 | Risiko snapshot diterima tertulis (K9); keputusan K2, K4, K5, K6, K8 tercatat | 28 |
+| P13 | Sehan hadir; pemilik siap mengetik "GO CUTOVER" | 28 |
 
-## 3. Jadwal ringkas
+## 3. Jadwal
 
-| Fase | Waktu | Langkah |
+| Fase | Kapan | Langkah |
 |---|---|---|
-| A. Persiapan | T-7 s.d. T-2 | 1-19 |
-| B. Go/no-go | T-2 s.d. T-1 | 20-24 |
-| C. Jendela maintenance | T0 s.d. T_buka | 25-46 |
-| D. Pasca-cutover | T+1 s.d. T+30 | 47-55 |
+| A-C | Hari-hari sebelum go-live (T-7 s.d. T-1; tidak ada dampak publik) | 1-27 |
+| D | T0 (jam yang dipilih pemilik; usulan malam WIB) | 28-35 |
+| E | T+1 s.d. T+30 | 36-42 |
 
-## 4. Status gladi (diisi dari progress/fase-09.md)
+## 4. Durasi gladi dan jendela maintenance
 
-Sel skrip diisi dari gladi STAGING nyata 2026-12-18 (sumber: backup prod 2026-10-31 via `import-backup`; gladi 1 = DB staging dikosongkan lalu alur penuh; gladi 2 = kosongkan ulang dan alur penuh; kedua-duanya reconcile GO). Subtotal skrip (tanpa export Appwrite, freeze, DNS, smoke, waktu manusia): gladi 1 ≈ 53,5 dtk, gladi 2 ≈ 51,7 dtk; `reset-target` ≈ 30–36 dtk (hanya gladi). Sel `TBD-GLADI` yang tersisa = langkah yang butuh Appwrite prod/DNS/manusia dan HARUS diukur pada gladi berikutnya. Data backup kecil (14 user, 13 file); data prod hidup bisa lebih besar, jadi ukur ulang dengan export baru. Kolom "Cutover aktual" diisi ENGINEER pada T0 di `progress/fase-10.md`.
+Sumber: [progress/fase-09.md](./progress/fase-09.md). Tiga gladi di Supabase staging memakai data yang sama (backup 2026-10-31: 95 baris, 13 file, 15 akun Auth). Gladi 1 dan 2 lewat jalur REST (tanpa DB URL), gladi 3 lewat jalur pg penuh (dengan DB URL). Ketiganya GO. Pada prod, jalur pg dipakai (`SUPABASE_PROD_DB_URL`), jadi **gladi 3 = acuan**.
 
-| Langkah | Aktivitas | Gladi 1 (menit) | Gladi 2 (menit) | Cutover aktual (menit) |
-|---|---|---|---|---|
-| 26-27 | Freeze Appwrite + verifikasi | TBD-GLADI | TBD-GLADI | |
-| 28-29 | DNS + sertifikat + verifikasi maintenance | TBD-GLADI | TBD-GLADI | |
-| 30 | Matikan cron | TBD-GLADI | TBD-GLADI | |
-| 31 | `export-appwrite` | TBD-GLADI (gladi memakai `import-backup`, 0,3 dtk; BUKAN export Appwrite asli) | TBD-GLADI (idem, 0,3 dtk) | |
-| 32 | `export-storage` | TBD-GLADI | TBD-GLADI | |
-| 33 | `import-users` | 4,3 dtk | 4,7 dtk | |
-| 34 | `transform-load` | 18,7 dtk | 17,4 dtk | |
-| 35 | `copy-storage --phase upload` | (digabung dengan 36) | (digabung dengan 36) | |
-| 36 | `copy-storage --phase rewrite` | 16,2 dtk (upload+rewrite, `--phase all`) | 16,6 dtk | |
-| 37 | `reconcile` + keputusan | 14,3 dtk (skrip; keputusan = waktu manusia TBD) | 13,0 dtk | |
-| 38-41 | Verifikasi pasca-load, backup, cron, Midtrans | TBD-GLADI | TBD-GLADI | |
-| 42-43 | Smoke test + keputusan | TBD-GLADI | TBD-GLADI | |
-| 44-45 | Lepas maintenance + DNS admin | TBD-GLADI | TBD-GLADI | |
-| **G_k** | **Total jam-dinding gladi ke-k** (dari langkah 26 sampai keputusan GO langkah 43, termasuk waktu manusia) | TBD-GLADI | TBD-GLADI | |
-| Rollback A | Waktu balik (DNS + unfreeze + verifikasi), dari uji atau perhitungan TTL | TBD-GLADI | | |
-| Tanggal / run-id | | 2026-12-18 `20261218T005251Z-rehearsal1-staging` | 2026-12-18 `20261218T005804Z-rehearsal2-staging` | |
+| Langkah | Aktivitas | Gladi 1 | Gladi 2 | Gladi 3 (pg) | Cutover aktual |
+|---|---|---|---|---|---|
+| 17 | `import-backup` | 0,3 dtk | 0,3 dtk | 0,3 dtk | |
+| 18 | `import-users` (15 akun) | 4,3 dtk | 4,7 dtk | 4,5 dtk | |
+| 19 | `transform-load` | 18,7 dtk | 17,4 dtk | 11,5 dtk | |
+| 20 | `copy-storage` (upload 13 file + rewrite 13 URL) | 16,2 dtk | 16,6 dtk | 27,9 dtk | |
+| 21 | `reconcile` | 14,3 dtk (GO) | 13,0 dtk (GO) | 10,5 dtk (GO, 12 cek PASS) | |
+| | Subtotal skrip muat prod (tanpa `reset-target`) | ≈ 54 dtk | ≈ 52 dtk | ≈ 55 dtk | |
+| | `reset-target` (hanya gladi; **tidak dipakai di prod**) | 30,2 dtk | 33,4 dtk | 10,1 dtk | tidak berlaku |
+| | Total gladi termasuk reset | ≈ 84 dtk | ≈ 85 dtk | ≈ 65 dtk | |
+| 16, 24 | Cron off/on (SQL) | tidak berlaku: gladi mengelola cron manual, tidak diukur | | | |
+| 22, 23 | Verifikasi SQL + dump manual | tidak berlaku: bukan bagian skrip gladi; estimasi manusia ≤ 15 menit | | | |
+| — | Export Appwrite, `export-storage`, freeze Appwrite | **tidak berlaku**: tidak ada Appwrite hidup (diganti `import-backup`, 0,3 dtk) | | | |
+| — | Rollback "balik ke Appwrite" | **tidak berlaku**: rollback = DNS (§9) | | | |
+| Tanggal / run-id | | 2026-12-18 `20261218T005251Z-rehearsal1-staging` | 2026-12-18 `20261218T005804Z-rehearsal2-staging` | 2026-12-18 (jalur pg; run-id tidak dicatat di `progress/fase-09.md`) | |
 
-**Rumus jendela maintenance:**
+Catatan angka: durasi gladi 3 tidak bisa dijumlahkan langsung dengan 1 dan 2 karena jalur berbeda (`copy-storage` lebih lambat di pg, `transform-load`/`reconcile` lebih cepat). Volume prod sama dengan gladi (95 baris, 13 file), jadi waktu muat prod diperkirakan **±1 menit** skrip; jaringan prod (Singapore) bisa sedikit berbeda dari staging.
+
+### Hitung ulang jendela
+
+Rumus lama (`J = 1,5 × durasi gladi`, dengan freeze data) **dihapus**: tidak ada freeze karena data dimuat sebelum go-live. Jendela yang tersisa:
 
 ```
-G_max       = max(G_1, G_2, ..., G_n)           # semua gladi lulus nol selisih, termasuk gladi ulangan
-J_gladi     = ceil_15menit( 1,5 x G_max )       # aturan Fase 9: durasi gladi terpanjang x 1,5
-J_umumkan   = J_gladi + P_dns_cert + P_lepas    # yang diumumkan ke user
+J_publik  = P_dns + P_cert        # dari T_dns sampai sertifikat valid + Force HTTPS
+J_umumkan = 60 menit              # anggaran yang diumumkan; abort deadline
 ```
 
-- `P_dns_cert` = propagasi DNS (TTL 300 detik) + penerbitan sertifikat Netlify; `P_lepas` = waktu "Publish deploy" non-maintenance. Keduanya tidak terukur di gladi staging, jadi ditambahkan terpisah: **P_dns_cert = TBD-GLADI**, **P_lepas = TBD-GLADI**.
-- Isi: `G_max = TBD-GLADI`, `J_gladi = TBD-GLADI`, `J_umumkan = TBD-GLADI`.
-- **Batas batal (abort deadline):** bila pada `T0 + J_gladi` keputusan GO langkah 43 belum diambil, status otomatis **NO-GO** dan rollback A dijalankan. Pemeriksaan antara: reconcile (langkah 37) harus selesai sebelum `T0 + 0,6 x J_gladi`; bila belum, PEMILIK memutuskan lanjut atau batal.
+| Komponen | Estimasi | Asumsi |
+|---|---|---|
+| `P_dns` (propagasi) | ≤ 5-10 menit | TTL record yang diubah = 300 detik (apex `ALIAS` dan `www` sudah 300) dan sudah berlaku ≥ 1 jam sebelum T_dns; resolver menghormati TTL. ISP yang mengabaikan TTL bisa lebih lama (tidak bisa dikendalikan). |
+| `P_cert` (Netlify memverifikasi DNS lalu menerbitkan sertifikat Let's Encrypt) | 5-20 menit tipikal, sampai ±60 menit terburuk (angka ±1 jam mengikuti catatan [runbook/netlify-hosting.md](./runbook/netlify-hosting.md)) | Domain sudah terdaftar di site (langkah 11); tidak ada record CAA yang memblokir; Netlify tidak kena rate limit penerbitan. |
+| **Estimasi total** | **15-30 menit tipikal; anggaran 60 menit** | Tidak diukur di gladi (staging tidak memindahkan DNS). **Ukur di go-live** dan isi kolom "aktual" di `progress/fase-10.md`. |
 
-## 5. Tugas kode Fase 10 (belum ada di repo)
+**Abort deadline:** bila pada `T_dns + 60 menit` sertifikat belum valid, atau smoke gagal, pemilik memutuskan rollback DNS (§9). Pemeriksaan antara: bila belum ada respons Netlify yang benar di `T_dns + 20 menit`, klik *Verify DNS configuration* / *Renew certificate*.
 
-### 5.1 Maintenance mode (satu mekanisme)
+### KEPUTUSAN: tidak ada mode maintenance
 
-**Usulan tunggal:** env `MAINTENANCE_MODE=1` dibaca `proxy.ts` app user (Next 16), yang menjawab **503 halaman HTML statis** (inline, tanpa file lain) untuk semua request kecuali pengecualian di bawah.
+**Tidak diperlukan mode maintenance** (tidak ada `MAINTENANCE_MODE`, tidak ada deploy D1/D2, `/api/health` bukan syarat). Alasan:
 
-- `src/proxy.ts`: periksa `process.env.MAINTENANCE_MODE === "1"` **sebelum** logika sesi. Respons: `new NextResponse(html, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "retry-after": "1800", "cache-control": "no-store" } })`.
-- `config.matcher` dilebarkan ke semua jalur kecuali aset statis (pola yang sama dengan `admin/src/proxy.ts`: `_next/static`, `_next/image`, ikon, gambar).
-- **Pengecualian:** `/api/health` (route baru: `{ ok: true, maintenance: boolean }`, tanpa akses data), dan jalur bypass operator di bawah. `/api/webhooks/midtrans` **tidak** dikecualikan: selama jendela tidak boleh ada pembayaran, dan 503 membuat Midtrans mencoba lagi.
-- **Bypass operator** (agar smoke test jalan di domain nyata saat publik masih 503): route `POST /api/maintenance/bypass` mencocokkan body dengan env `MAINTENANCE_BYPASS_TOKEN` (secret Netlify, perbandingan constant-time) lalu menyetel cookie `HttpOnly; Secure; SameSite=Lax; Max-Age` pendek. Proxy meloloskan request ber-cookie valid. Token tidak pernah di URL.
-- **Admin tidak diberi maintenance mode:** pemakainya hanya pemilik dan DNS admin dipindah setelah buka (langkah 45).
-- Test vitest: tanpa env = lolos; env=1 = 503; `/api/health` lolos; cookie bypass lolos; token salah ditolak.
-- Alasan memilih ini dibanding "redirect-all di `netlify.toml`": bisa diuji unit, bypass operator mudah, dan tidak perlu commit sementara ke `production`.
-- **Risiko biaya:** matcher lebar membuat halaman statis ikut memicu function Netlify (kredit). Fase 10 mengukur di branch deploy `migrasi-supabase` (gratis) dan mencatat hasilnya; bila tidak layak, ganti ke aturan redirect-all sementara sebagai satu-satunya cadangan.
-- **Pemakaian:** env hanya dibaca saat deploy (Netlify butuh deploy ulang untuk env baru). Karena itu dibuat dua deploy yang sudah jadi sebelum T (langkah 18): **D1** (`MAINTENANCE_MODE=1`) dan **D2** (tanpa env itu). Menyalakan maintenance = publish D1; melepas = publish D2 (tanpa build di jalur kritis).
-- Cadangan bila "Publish deploy" tidak berperilaku seperti dugaan: hapus env, trigger deploy dengan `NETLIFY_FORCE_BUILD=true` (runbook Netlify §2 butir 5); waktunya masuk `P_lepas`.
+1. Data sudah dimuat dan lolos `reconcile` sebelum DNS berpindah; ketika pengguna mulai sampai di situs baru, data sudah lengkap.
+2. Tidak ada sumber tulis yang perlu dibekukan: Appwrite tidak dapat dijangkau, dan situs lama tidak menulis ke Supabase.
+3. Selama propagasi, tiap pengguna melihat situs lama (sisi lama, tidak menyentuh Supabase) atau situs baru (data lengkap). Tidak ada keadaan setengah-jadi yang berbahaya.
+4. Halaman maintenance pun butuh sertifikat valid yang sama; tidak mempersingkat jendela. Jendela nyata dibatasi DNS + sertifikat, bukan data.
+5. Menghemat kredit Netlify dan menghapus tugas kode (mode 503, rute bypass) dari jalur kritis.
 
-### 5.2 Tugas lain
+Yang tetap dilakukan: pemilik boleh mengumumkan **jadwal go-live** dan bahwa pengguna perlu **login ulang** (sesi baru); selama jendela sebagian pengguna dapat melihat peringatan sertifikat (sudah terjadi sekarang) dan sebaiknya tidak membayar sampai pengumuman selesai. Pengumuman bersifat opsional pemilik, dikirim manual ke 15 akun lewat saluran di luar sistem.
 
-| Tugas | Catatan |
-|---|---|
-| Route `GET /api/health` (app user; boleh juga admin) | Tanpa PII dan tanpa query DB. |
-| Guard `--target prod` di `lib/cli.ts` + `lib/guard.ts` | Ref terpin `SUPABASE_PROD_REF`; `SUPABASE_URL` harus berref sama; dua konfirmasi independen; **review khusus** oleh PEMILIK sebelum dipakai. `SUPABASE_STAGING_*` tidak boleh lolos sebagai prod dan sebaliknya. |
-| (Opsional) `reset-target --target prod` | Hanya bila PEMILIK menginginkan; default **tidak** (muat ulang idempoten sudah cukup, §9 rollback A). |
-| Env Production kedua site | Checklist di `env-inventory.md`. Termasuk `MAINTENANCE_MODE=1` dan `MAINTENANCE_BYPASS_TOKEN` (hanya untuk build D1). |
-| Rencana pemindahan DNS jangka panjang | Langkah 51; keputusan PEMILIK (Netlify DNS atau DNS Hostinger). |
+## 5. Runbook
 
-## 6. Runbook
+Perintah dijalankan dari `scripts/migration` kecuali dinyatakan lain. **Siapa**: PEM / ORK / SUB / SEH (lihat §0). Kolom **Rollback** merujuk §9.
 
-Urutan: persiapan, go/no-go, jendela, pasca. Perintah dijalankan dari `scripts/migration` kecuali dinyatakan lain. Kolom **Durasi**: di dalam jendela `= durasi gladi (§4, baris sesuai nomor langkah); tabel diisi dari progress/fase-09.md`; di luar jendela dicatat "di luar jendela".
-
-**Persiapan shell operator** (sekali per sesi; hanya NAMA variabel, nilai dimuat dari file rahasia operator di luar repo, jangan di-`echo` dan jangan di-commit):
+**Persiapan shell operator** (hanya NAMA variabel; nilai dimuat dari berkas rahasia di luar repo; jangan di-`echo`, jangan di-commit):
 
 ```bash
 cd scripts/migration && npm ci
-# Appwrite (SUMBER, read-only; project PROD dikunci guard)
-#   APPWRITE_ENDPOINT   APPWRITE_PROJECT_ID (=6a8c45ef0023ae195594)   APPWRITE_DATABASE_ID   APPWRITE_API_KEY
-# Supabase (TUJUAN; saat cutover = project PROD)
-#   SUPABASE_URL   SUPABASE_SERVICE_ROLE_KEY   SUPABASE_PROD_REF
-# Lainnya
-#   MIGRATION_DATA_ROOT (di luar repo)   APP_ORIGIN (=https://marketiv.id, untuk rewrite URL file privat)
-#   AGE_RECIPIENT atau BACKUP_PASSWORD (sesuai runbook/backup-restore.md)
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-cutover-prod"
-RUN_DIR="$MIGRATION_DATA_ROOT/$RUN_ID"
+# Supabase PROD (tujuan): SUPABASE_URL  SUPABASE_SERVICE_ROLE_KEY  SUPABASE_PROD_REF  SUPABASE_PROD_DB_URL (pooler session 5432)
+# Lainnya: MIGRATION_DATA_ROOT (di luar repo)  APP_ORIGIN (=https://marketiv.id)  BACKUP_DIR (=~/Downloads/backup_marketiv)
+export RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-cutover-prod"
+export RUN_DIR="$MIGRATION_DATA_ROOT/$RUN_ID"
+# fish: set -x RUN_ID (date -u +%Y%m%dT%H%M%SZ)-cutover-prod; set -x RUN_DIR $MIGRATION_DATA_ROOT/$RUN_ID
 ```
 
-### Fase A. Persiapan (T-7 s.d. T-2)
+### Fase A. Persiapan (tidak ada dampak publik)
 
-| No | Langkah | Perintah / aksi persis | Pemilik | Durasi | Verifikasi / keluaran | Rollback |
-|---|---|---|---|---|---|---|
-| 1 | Putuskan plan Supabase prod dan pastikan izin komersial | Baca ketentuan resmi plan Free untuk pemakaian komersial dan tabel §2.1; putuskan Free (default) atau Pro. Catat keputusan + tanggal di `progress/fase-10.md`. | PEMILIK | di luar jendela | Keputusan tertulis. Bila izin komersial Free tidak jelas: tunda cutover. | n/a |
-| 2 | Buat project Supabase prod | Dashboard Supabase: project `marketiv-prod`, region `ap-southeast-1` (Singapore). Simpan ref (jadi `SUPABASE_PROD_REF`), DB password, `service_role` key ke password manager. Jangan buat project ke-3. | PEMILIK | di luar jendela | Project `ACTIVE_HEALTHY`; kuota 2 project aktif tidak terlampaui. | Pause/hapus project bila batal (belum ada data). |
-| 3 | Terapkan semua migration ke prod | Dari root repo: `supabase link --project-ref "$SUPABASE_PROD_REF"` lalu `supabase db push`. DB password dari PEMILIK. Bila CLI menolak, tempel SQL migration berurutan di SQL Editor. | ENGINEER | di luar jendela | `supabase migration list` menunjukkan 0001-0007, 0010-0032 terapan. | Migration tidak di-rollback; project masih kosong, boleh dihapus dan dibuat ulang. |
-| 4 | Verifikasi skema prod | SQL Editor prod, jalankan Lampiran A.1-A.4 (cron 4 job, 8 bucket, publikasi Realtime, tabel kosong). Dashboard Advisors: security + performance. | ENGINEER | di luar jendela | 4 job `active`; 8 bucket sesuai migration 0012; Realtime berisi `messages`, `notifications`; advisor tanpa temuan baru selain WARN leaked password (diterima). | Perbaiki lewat migration baru (PR), terapkan lagi. |
-| 5 | Auth prod: pengaturan dasar | Dashboard Supabase prod > Authentication: **Confirm email OFF**; secure email change ON; panjang password minimum 8; Email OTP expiration 900; Email OTP length 6; Site URL `https://marketiv.id`; Redirect URLs `https://marketiv.id/**`, `https://www.marketiv.id/**`, `https://admin.marketiv.id/**`; Rate Limits: naikkan "Sign-ups and sign-ins" dan "Token verifications" (mis. 100 per 5 menit). Mengulang Fase 4 aksi A. | PEMILIK | di luar jendela | Screenshot/centang tiap butir di `progress/fase-10.md`. | Ubah balik di dashboard. |
-| 6 | SMTP prod + DNS email + template | Pilih penyedia SMTP dengan kuota gratis; domain pengirim `marketiv.id`. Tambah SPF, DKIM, DMARC **di DNS Appwrite Console (Domains > marketiv.id)** tanpa menyentuh record lain. Supabase > Authentication > Emails > SMTP Settings. Tempel 4 template dari `supabase/templates/` (`confirmation.html`, `magic_link.html`, `recovery.html`, `email_change.html`) dengan subject sesuai Fase 4. Password SMTP hanya di password manager. | PEMILIK | di luar jendela | Kirim OTP ke inbox nyata (akun uji; hapus user uji sebelum T0, langkah 7 dan 25): tiba di inbox utama; header menunjukkan SPF dan DKIM pass. | Kembalikan SMTP ke pengaturan sebelumnya; record DNS email boleh tetap. |
-| 7 | Google OAuth prod | Google Cloud Console: OAuth client dengan redirect URI `https://<SUPABASE_PROD_REF>.supabase.co/auth/v1/callback`; consent screen status **In production** (bukan Testing); domain terotorisasi `marketiv.id`. Supabase > Authentication > Providers > Google: isi Client ID/Secret. Netlify env `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH=true` (diisi di langkah 11, berlaku di build D1/D2). | PEMILIK | di luar jendela | Login Google akun pemilik berhasil di domain preview. **Hapus user uji** dari Authentication > Users sebelum T0 (prod wajib kosong, langkah 25). | Matikan provider; env kembali `false`. |
-| 8 | Fee dan variabel global lama | (a) PEMILIK: Appwrite Console project prod > Settings > Global variables: catat nilai `FEE_RATE`, `CURRENT_TOS_VERSION`, `VIEW_VALIDATION_DELAY_HOURS`, `MINIMUM_WITHDRAW`, `WITHDRAWAL_ADVANCED_GUARDS_ENABLED`, `KYC_THRESHOLD`, `WITHDRAW_PER_DAY_LIMIT`, `WITHDRAW_COOLING_DAYS` (API key audit tidak punya scope `project.read`, jadi tidak bisa dibaca skrip). (b) ENGINEER: `select key, value from private.finance_settings;` di prod (default `fee_rate` 0.02, `fee_flip_threshold` 1000). Bila `FEE_RATE` lama berbeda: `update private.finance_settings set value = '<angka>'::jsonb where key = 'fee_rate';` **dan** env Netlify `FEE_RATE` sama (dua sumber, isu env-inventory #2). Nilai lain yang berbeda dari default masuk env Netlify Production (checklist env-inventory). | PEMILIK + ENGINEER | di luar jendela | `fee_rate` DB = `FEE_RATE` env = nilai lama Appwrite; ToS version dan delay admin/user sama. | Kembalikan `finance_settings` ke 0.02 / 1000. |
-| 9 | Midtrans: keputusan, sertifikasi, kunci, E2E | PEMILIK memutuskan: **production** (akun Midtrans aktif/disertifikasi, kunci production siap) atau **tetap sandbox** (pembayaran riil ditunda; smoke S14 memakai sandbox). Catat **Payment Notification URL lama** (rollback). Selesaikan E2E sandbox di staging (Fase 8 isu terbuka): kunci sandbox di env Deploy Preview + Branch deploy, Notification URL ke branch deploy, SSO Netlify dibuka untuk path webhook; uji bayar order, top-up campaign, expire, cancel. | PEMILIK | di luar jendela | Keputusan tertulis; E2E sandbox lulus (bukti di `progress/fase-10.md`). Production: `MIDTRANS_IS_PRODUCTION=true`, `NEXT_PUBLIC_MIDTRANS_ENV=production`, kunci production hanya di context Production. Sandbox: `false`/`sandbox`. | Kembali ke sandbox (env) dan Notification URL lama. |
-| 10 | Backup harian aktif + uji restore | Ikuti [runbook/backup-restore.md](./runbook/backup-restore.md) (disediakan Fase 9): PEMILIK mengisi secret repo GitHub (koneksi DB prod dan kunci enkripsi sesuai runbook; nilai hanya di password manager); ENGINEER memicu workflow backup manual (`gh workflow run` sesuai nama di runbook) dan restore hasilnya ke staging. | PEMILIK | di luar jendela | Satu artifact terenkripsi tiap hari (OTOMATIS); restore ke staging berhasil; jumlah baris sama dengan sumber. Retensi artifact <= 30 hari. | Matikan workflow bila bermasalah (cutover **tidak boleh jalan tanpa backup**). |
-| 11 | Netlify: kredit, env Production, domain | Team > Usage: sisa kredit >= 120 (rincian: 45 kredit deploy D1+D2 user dan D1 admin, + cadangan ulang 30, + bandwidth). Isi env **Production** kedua site persis checklist cutover di [env-inventory.md](./env-inventory.md) (Supabase prod URL/anon/service role, Midtrans sesuai langkah 9, AI minimal satu penyedia, `NEXT_PUBLIC_APP_ENV=production`, `NEXT_PUBLIC_USE_MOCK_DATA=false`, `NEXT_PUBLIC_ADMIN_APP_URL`, `NEXT_PUBLIC_USER_APP_URL`, `FEE_RATE` sesuai langkah 8). Pastikan `marketiv.id` dan `admin.marketiv.id` sudah ditambahkan sebagai domain site (runbook Netlify B.2). | PEMILIK | di luar jendela | Nama env lengkap (hanya nama yang dicek); Usage sesuai. Jangan lewati akhir bulan bila kredit mepet. | Env bisa diubah; build ulang memakan kredit. |
-| 12 | Audit ulang Appwrite prod (read-only) | `node export-appwrite.ts --appwrite prod --target local --kind test --dry-run`<br>`node export-storage.ts --appwrite prod --target local --kind test --dry-run`<br>(`--dry-run` hanya menghitung total; tidak menulis data.) Bandingkan dengan baseline 2026-10-25: 32 tabel, 95 baris, 8 bucket, 13 file, 15 user Auth (11 hash `m=65536,t=4,p=3`, 2 hash `m=7168,t=5,p=1`, 2 tanpa password), tabel uang 0. Jalankan juga `node ../../00_BACKEND/appwrite/ops/audit-legacy-money-state.mjs` dengan `APPWRITE_PROJECT_ID` **prod eksplisit** (default skrip = staging). | ENGINEER | di luar jendela | Tabel selisih yang dijelaskan satu per satu. Bila bucket/file hilang (plan Free), catat apa yang hilang. Bila tabel uang > 0 atau struktur kolom berubah: tambah gladi ulang dan keputusan PEMILIK sebelum lanjut. | n/a (read-only) |
-| 13 | Catat kondisi lama untuk rollback | PEMILIK menyimpan (password manager / catatan privat, bukan repo): (a) Appwrite Console project prod > Overview > Platforms: daftar hostname Web; (b) Functions yang masih aktif; (c) metode Auth yang aktif; (d) daftar **seluruh record DNS** `marketiv.id` dan TTL-nya (apex, `www`, `admin`, `api`, `api-admin`, `api-staging`, `api-admin-staging`, MX, SPF, DKIM, DMARC, record staging); (e) Payment Notification URL Midtrans lama; (f) screenshot status plan Appwrite. | PEMILIK | di luar jendela | Catatan lengkap dan dapat dibaca saat darurat. | n/a |
-| 14 | Gerbang gladi | ENGINEER memeriksa `progress/fase-09.md`: gladi 1 dan 2 reconcile nol selisih; QA penuh di preview staging lulus. **Uji sintetis login hash varian 1**: di staging buat user dengan hash Argon2id `m=65536,t=4,p=3` untuk password uji yang diketahui (hash dibangkitkan sendiri, bukan hash user nyata), impor lewat jalur yang sama dengan `import-users`, lalu `signInWithPassword`. Ulangi untuk varian 2 sebagai kontrol. Tulis hasil di `progress/fase-10.md`. | ENGINEER | di luar jendela | Kedua varian login berhasil, atau varian 1 gagal dan Plan B (§9.3) dinyatakan berlaku. Dua gladi tanpa selisih. | Gladi diulang sampai lulus. |
-| 15 | Tetapkan jendela maintenance | Isi §4 dari `progress/fase-09.md`: `G_max`, `J_gladi`, `P_dns_cert`, `P_lepas`, `J_umumkan`. Tetapkan T0 (TBD-JADWAL) sehingga `T0 + J_umumkan` jatuh di luar jam sibuk. | PEMILIK + ENGINEER | di luar jendela | Angka tercatat di §4 dan di pengumuman. | n/a |
-| 16 | Kode: maintenance mode + `/api/health` | Implementasi §5.1 di PR ke `migrasi-supabase`; `npm run lint`, `npm run typecheck`, `npm test` di root dan `admin/`; ukur biaya matcher di branch deploy `migrasi-supabase`. | ENGINEER | di luar jendela | Test lulus; di branch deploy: `MAINTENANCE_MODE=1` memberi 503 (kecuali `/api/health` dan bypass). | Revert PR. |
-| 17 | Kode: guard `--target prod` | Implementasi §5.2 di PR terpisah; review khusus PEMILIK. Uji penolakan: ref bukan prod terpin = exit 3; tanpa konfirmasi kedua = exit 3; `--target prod` + `--dry-run` terhadap prod hanya membaca. | ENGINEER | di luar jendela | `npm test` di `scripts/migration` hijau; PEMILIK menyetujui diff. | Revert PR. |
-| 18 | Build D1/D2 di production (tanpa publish) | (a) PEMILIK: kedua site Netlify > Deploys > **Stop auto publishing** (deploy produksi di-build tetapi tidak dipublish). (b) Set env Production `MAINTENANCE_MODE=1` + `MAINTENANCE_BYPASS_TOKEN` (secret) di site user. (c) Merge `migrasi-supabase` ke `production` (PR) = build **D1** (user) + build admin. (d) Setelah D1 selesai: **hapus** `MAINTENANCE_MODE` dari env, lalu Trigger deploy (`NETLIFY_FORCE_BUILD=true` bila build dilewati) = **D2** (user). Catat ID deploy D1, D2, admin. Setelah itu **code freeze** `production` sampai T+1. | PEMILIK + ENGINEER | di luar jendela | Tiga deploy berstatus *Ready* tetapi bukan *Published* (publik masih lama). Usage naik sekitar 45 kredit. | Hapus/abaikan deploy; tidak memengaruhi produksi lama. Perubahan kode = ulangi 18 (kredit). |
-| 19 | Pengumuman + verifikasi D1 | (a) PEMILIK mengirim pengumuman maintenance (>= T-3): jadwal `TBD-JADWAL`, durasi `J_umumkan`, semua user perlu **login ulang** (sesi baru), pembayaran jangan dilakukan selama jendela, dan (bila Plan B bisa berlaku) kemungkinan perlu "Lupa password". Kirim manual ke 15 akun (saluran di luar sistem). (b) ENGINEER membuka permalink deploy D1 (login tim Netlify): halaman 503 tampil; `/api/health` = ok dan `maintenance: true`; D2: halaman normal. Uji akun dibuat lewat dashboard dan **dihapus** setelah dipakai. | PEMILIK + ENGINEER | di luar jendela | Pengumuman terkirim >= T-3; D1 dan D2 berperilaku sesuai. | n/a |
+| No | Langkah | Aksi persis | Siapa | Verifikasi / keluaran | Rollback |
+|---|---|---|---|---|---|
+| 1 | Putuskan plan dan izin komersial (K1, K3) | Baca ketentuan resmi plan FREE untuk pemakaian komersial; putuskan FREE atau Pro. Catat keputusan + tanggal di `progress/fase-10.md`. Dampak FREE: tanpa backup otomatis, jeda otomatis project tidak aktif, SMTP bawaan terbatas (SMTP custom wajib), rate limit Auth per IP (semua request dari server Netlify satu IP), tanpa leaked password protection. Kuota project aktif FREE = 2 (staging + prod): jangan buat project ketiga. | PEM | Keputusan tertulis. Izin komersial tidak jelas = tunda. | n/a |
+| 2 | Verifikasi project prod | Dashboard / MCP read-only: ref `ysbarznhzltqvyzlduoo`, region `ap-southeast-1`, plan FREE, status `ACTIVE_HEALTHY`, kosong (Lampiran A.4 semua nol bila migration sudah ada). | SUB (baca) + PEM | Ref, region, plan sesuai. | n/a |
+| 3 | Terapkan migration ke prod | CLI Supabase tidak terpasang (F8): terapkan `supabase/migrations/0001...0032` **berurutan** lewat `psql "$SUPABASE_PROD_DB_URL" -v ON_ERROR_STOP=1 -f <berkas>` atau Supabase MCP `apply_migration`. Dengan `psql`, catat versi di `supabase_migrations.schema_migrations` agar sama dengan staging. **Jangan** `supabase db reset --linked`. | SUB (setelah "ya" PEM) | `select count(*) from supabase_migrations.schema_migrations` = jumlah migration staging (30 berkas: 0001-0007, 0010-0032). | Project masih kosong: ulangi dari awal atas keputusan PEM. |
+| 4 | Verifikasi skema prod | Lampiran A.1-A.4 (4 job cron, 8 bucket, publikasi Realtime, tabel kosong); Advisors security + performance. | SUB | 4 job `active`; 8 bucket; Realtime `messages` + `notifications`; advisor 0 lint kritis (WARN leaked password protection diterima). | Perbaiki lewat migration baru (PR). |
+| 5 | Auth prod: pengaturan dasar | Authentication: **Confirm email OFF**; secure email change ON; password minimum 8; Email OTP expiration 900, length 6; Site URL `https://marketiv.id`; Redirect URLs `https://marketiv.id/**`, `https://www.marketiv.id/**`, `https://admin.marketiv.id/**`; Rate Limits "Sign-ups and sign-ins" dan "Token verifications" dinaikkan (mis. 100 per 5 menit). | PEM | Tiap butir dicentang di `progress/fase-10.md`. | Ubah balik. |
+| 6 | SMTP prod + DNS email (K4) | PEM memilih penyedia SMTP; domain pengirim `marketiv.id`. Tambah SPF/DKIM/DMARC di **hPanel Hostinger > DNS** tanpa menyentuh record lain; **hanya satu record SPF** (gabungkan `include:` penyedia ke SPF Hostinger yang ada); DMARC saat ini `p=none` (naikkan hanya atas keputusan PEM). Supabase > Authentication > Emails > SMTP: tempel 4 template dari `supabase/templates/` (`confirmation.html`, `magic_link.html`, `recovery.html`, `email_change.html`). Password SMTP hanya di password manager. | PEM | OTP uji tiba di inbox utama; header SPF dan DKIM pass. Hapus user uji (prod wajib kosong sebelum langkah 15). | Kembalikan SMTP; record DNS tambahan boleh tetap. |
+| 7 | Google OAuth prod | Google Cloud Console: OAuth client dengan redirect URI `https://ysbarznhzltqvyzlduoo.supabase.co/auth/v1/callback`; consent screen **In production**; domain terotorisasi `marketiv.id`. Supabase > Providers > Google: isi Client ID/Secret. Netlify env `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH=true` (langkah 11). | PEM | Login Google akun uji berhasil di permalink QA (langkah 26); hapus user uji sebelum langkah 15. | Matikan provider; env `false`. |
+| 8 | Fee dan variabel bisnis (K6) | Variabel global Appwrite tidak dapat dibaca lagi. Pakai default di `env-inventory.md` kecuali PEM menyebut nilai lain. `select key, value from private.finance_settings;` di prod (default `fee_rate` 0.02, `fee_flip_threshold` 1000). Bila nilai berbeda dari default: `update private.finance_settings set value = '<angka>'::jsonb where key = 'fee_rate';` **dan** env Netlify `FEE_RATE` sama (dua sumber, isu env-inventory #2). | PEM + SUB | `fee_rate` DB = `FEE_RATE` env. | Kembalikan 0.02 / 1000. |
+| 9 | Midtrans: rotasi, kunci, URL lama (K5) | (a) **Rotasi dulu**: kunci production lama bocor di screenshot (F6): regenerate server key + client key di dashboard Midtrans production; kunci lama dianggap tidak berlaku. (b) Catat **Payment Notification URL yang berlaku sekarang** (bahan rollback; hanya URL, bukan kunci). (c) Kunci baru hanya di password manager dan env Netlify context Production. (d) E2E sandbox (bayar order, top-up campaign, expire, cancel) di staging bila belum, atau putuskan menunda (S14). | PEM | URL lama tercatat; kunci lama tidak ada di Netlify/repo/log. Production: `MIDTRANS_IS_PRODUCTION=true`, `NEXT_PUBLIC_MIDTRANS_ENV=production`. Sandbox: `false`/`sandbox`. | Kembali ke sandbox (env) dan URL lama. |
+| 10 | Kode dan tooling siap | (a) Guard `--target prod` (`lib/cli.ts` + `lib/guard.ts`): ref terpin `ysbarznhzltqvyzlduoo` dari env `SUPABASE_PROD_REF`, `SUPABASE_URL` berref sama, `--confirm-ref` + satu konfirmasi independen kedua, `SUPABASE_STAGING_*` tidak boleh lolos sebagai prod; PR terpisah, **review khusus PEM**. (b) `node --version` >= 22.18; `npm ci && npm run typecheck && npm test` hijau; `age --version`; `df -h "$MIGRATION_DATA_ROOT"` cukup (backup 5,4 MB + run-dir); env rahasia dimuat tanpa echo. (c) **Mode maintenance tidak dikerjakan** (§4). | SUB + PEM (review) | Uji penolakan: ref salah = exit 3; tanpa konfirmasi kedua = exit 3; `--target prod --dry-run` hanya membaca. PEM menyetujui diff. | Revert PR. |
+| 11 | Netlify: domain, env Production, kredit | (a) Tambah domain kustom (tanpa mengubah DNS; status *Awaiting External DNS* normal): site `marketiv-production` = `marketiv.id` (primary) + `www.marketiv.id`; site `marketiv-admin` = `admin.marketiv.id`. (b) **Ganti** env context **Production** di kedua site dari nilai Appwrite lama ke Supabase prod + Midtrans production persis checklist di [env-inventory.md](./env-inventory.md) (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` [secret], `MIDTRANS_SERVER_KEY` [secret], `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY`, `MIDTRANS_IS_PRODUCTION`, `NEXT_PUBLIC_MIDTRANS_ENV`, `NEXT_PUBLIC_APP_ENV=production`, `NEXT_PUBLIC_USE_MOCK_DATA=false`, `NEXT_PUBLIC_ADMIN_APP_URL`, `NEXT_PUBLIC_USER_APP_URL`, `FEE_RATE`, kredensial AI minimal satu penyedia). `NEXT_PUBLIC_*` ditanam saat build: salah nilai = build ulang (kredit). (c) Team > Usage: sisa kredit >= 60 (dua deploy produksi = 30 kredit + cadangan ulang 30); jangan lewati akhir bulan bila mepet. | PEM | Nama env lengkap (hanya nama dicek); tidak ada env `*APPWRITE*` terisi nilai produksi lama yang masih dipakai kode; kredit sesuai. | Env bisa diubah; build ulang makan kredit. |
+| 12 | **Stop auto publishing** | Kedua site Netlify > Deploys > **Stop auto publishing**. **Wajib sebelum langkah 25.** Visitor access **tetap** login tim Netlify (diubah di langkah 29, X1). | PEM | Banner "auto publishing stopped" di kedua site. | Start auto publishing. |
+| 13 | Snapshot zona Hostinger | hPanel Hostinger > Domains > `marketiv.id` > DNS: bandingkan dengan tabel §6; simpan **tangkapan/ekspor zona** di password manager (bukan repo). Konfirmasi TTL `ALIAS @` dan `CNAME www` = 300 (turunkan ke 300 paling lambat 1 jam sebelum T_dns bila berbeda). `dig NS marketiv.id` = `pixel.dns-parking.com` + `byte.dns-parking.com`. | PEM + SUB (dig) | Tabel §6 cocok dengan hPanel (isi kolom nilai yang kosong di hPanel). Snapshot dipakai rollback. | n/a |
+| 14 | Backup GitHub siap untuk prod | Workflow `backup-supabase.yml` harus ada di branch default `staging` agar jadwal cron aktif: PEM membuka dan menggabungkan PR (workflow diperbaiki di branch `fase-9-backup-fix`; run manual 50206404778 sukses, dump + storage terenkripsi age terbukti terdekripsi pemilik). Secret repo `marketiv-id/marketiv-web`: `SUPABASE_DB_URL` (pooler session 5432), `SUPABASE_SERVICE_ROLE_KEY`, `BACKUP_AGE_RECIPIENT` (secret) dan variable `SUPABASE_URL`: **arahkan ke project prod** (nilai hanya di password manager; lihat [runbook/backup-restore.md](./runbook/backup-restore.md)). | PEM | Run manual terhadap prod dilakukan di langkah 23. | Matikan workflow. **Cutover tidak boleh jalan tanpa backup.** |
 
-### Fase B. Go/no-go (T-2 s.d. T-1)
+### Fase B. Muat data ke Supabase prod (prod belum melayani trafik)
 
-| No | Langkah | Perintah / aksi persis | Pemilik | Durasi | Verifikasi / keluaran | Rollback |
-|---|---|---|---|---|---|---|
-| 20 | Turunkan TTL DNS | Appwrite Console > Domains > marketiv.id: TTL record apex, `www`, `admin` = 300 detik, **paling lambat H-1 dan paling tidak sama dengan TTL lama sebelum T0** (TTL lama dari langkah 13; bila > 24 jam, majukan). Jangan sentuh `api`, `api-admin`, `api-staging`, `api-admin-staging`, MX, SPF, DKIM, DMARC. | PEMILIK | di luar jendela | `dig +short <nama> @1.1.1.1` memberi nilai lama dan TTL turun. Bila Appwrite DNS tidak mengizinkan TTL 300: catat TTL terendah dan perpanjang `P_dns_cert`. | Naikkan TTL kembali. |
-| 21 | Audit ulang akhir (T-1) | Ulangi langkah 12 (dry-run + `audit-legacy-money-state.mjs`). | ENGINEER | di luar jendela | Total sama dengan audit langkah 12 (atau selisih dijelaskan). Nol payment `pending`, nol escrow `releasing`, nol withdrawal `processing`. | n/a |
-| 22 | Kesiapan mesin operator | `node --version` (>= 22.18); `cd scripts/migration && npm ci && npm run typecheck && npm test`; `df -h "$MIGRATION_DATA_ROOT"` (ruang >= 3x ukuran export gladi); `age --version`; env rahasia dimuat tanpa `echo`. Uji `--dry-run` export terhadap prod. | ENGINEER | di luar jendela | Semua hijau; `MIGRATION_DATA_ROOT` di luar repo (guard menolak di dalam repo). | n/a |
-| 23 | **GO/NO-GO H-1** | Periksa P1-P15 (§2.2) satu per satu dan nyatakan GO/NO-GO dengan alasan. Wajib hadir: PEMILIK + ENGINEER. | PEMILIK | di luar jendela | Keputusan tertulis di `progress/fase-10.md`. Satu prasyarat gagal = NO-GO, jadwal ulang. | Jadwal ulang. |
-| 24 | Cek akhir hari-H | Kredit Netlify, status Supabase prod (bukan paused), API key Appwrite masih valid (dry-run), kontak darurat siap, pemilik mengosongkan jadwal sampai `T0 + J_umumkan + 2 jam`. | PEMILIK + ENGINEER | di luar jendela | Semua siap. | Tunda. |
+Semua perintah `--target prod` butuh persetujuan "ya" PEM per langkah dan guard langkah 10. `--require-empty` hanya pada eksekusi pertama; ulang setelah interupsi dengan `--resume` (atau tanpa `--require-empty` bila sebagian sudah dimuat; skrip idempoten).
 
-### Fase C. Jendela maintenance (T0 s.d. T_buka)
+| No | Langkah | Aksi persis | Siapa | Verifikasi / keluaran | Rollback |
+|---|---|---|---|---|---|
+| 15 | Pra-kondisi muat | Lampiran A.4 di prod: `auth.users` = 0, `users` = 0, `legacy_user_map` = 0, `migration_rejects` = 0, `storage.objects` = 0 (hapus user uji langkah 6-7 bila ada). Backup asli ada dan utuh di `$BACKUP_DIR` (izin 700/600); arsip `~/migration-data/archives/backup_marketiv-20261031.tar.age` ada. | SUB | Semua nol. Prod tidak kosong = **berhenti**, PEM memutuskan. | Batalkan (belum ada perubahan). |
+| 16 | Matikan cron prod | Lampiran A.5: nonaktifkan 4 job `pg_cron` selama muat (mencegah `expire_stale_claims`/`auto_approve_orders` mengubah baris yang baru dimuat). | SUB | `select jobname, active from cron.job` = 4 baris `active = false`. | A.5 (aktifkan). |
+| 17 | Backup jadi run-dir | `node import-backup.ts --backup-dir "$BACKUP_DIR" --target prod --kind cutover --run-id "$RUN_ID"` (hanya membaca folder backup; guard menolak backup dari project selain produksi; jumlah baris dicocokkan dengan manifest backup). | SUB | Exit 0; `$RUN_DIR/export/manifest.json` = 95 baris, 15 akun Auth, 13 file. | Hapus `$RUN_DIR` (PII). |
+| 18 | Impor user (Auth) | `node import-users.ts --target prod --confirm-ref ysbarznhzltqvyzlduoo --run-dir "$RUN_DIR" --dry-run`, lalu `... --require-empty` (tanpa `--dry-run`). `--no-passwords` **tidak** dipakai kecuali Plan B (§10). | SUB | Exit 0; 15 `auth.users`; `legacy_user_map` 15; Lampiran A.6 = 11 / 2 / 2 (hash varian 1 / varian 2 / tanpa password). | Hapus user Auth lewat dashboard bila batal total. |
+| 19 | Transform dan load | `node transform-load.ts --target prod --confirm-ref ysbarznhzltqvyzlduoo --run-dir "$RUN_DIR" --dry-run`, lalu tanpa `--dry-run` dengan `--require-empty --allow-reject ai_requests:not_null_violation,wallets:wallet_user_tanpa_baris_users`. Dua reject itu sudah dijelaskan dan disetujui (progress/fase-09.md): 1 `ai_requests` tanpa `user_id`; 1 wallet milik akun Auth tanpa baris users (saldo 0). `--refresh` dan `--allow-reject` selain dua ini **jangan** dipakai. | SUB | Exit 0; `migration_rejects` = **tepat 2** (Lampiran A.7: dua alasan di atas); 14 `users`, 9 umkm, 4 creator, 6 campaign `draft` (A1: `remaining_budget` 0, `published_at` null; `budget` 50.000 tetap per D4), 14 wallet saldo 0. Reject lain = **NO-GO**. | Idempoten: ulang. |
+| 20 | Salin file + rewrite URL | `APP_ORIGIN="https://marketiv.id" node copy-storage.ts --target prod --confirm-ref ysbarznhzltqvyzlduoo --run-dir "$RUN_DIR" --phase all --allow-reject ai_requests:not_null_violation,wallets:wallet_user_tanpa_baris_users` | SUB | Exit 0; objek storage avatars 1, logos 6, campaign-assets 6 (13); 0 `user_files` yatim; 0 sisa pola URL lama. | Idempoten; ulang. |
+| 21 | **Reconcile = GO/NO-GO data** | `APP_ORIGIN="https://marketiv.id" node reconcile.ts --target prod --confirm-ref ysbarznhzltqvyzlduoo --run-dir "$RUN_DIR" --fail-on-warn --cutover --allow-reject ai_requests:not_null_violation,wallets:wallet_user_tanpa_baris_users`. Laporan `$RUN_DIR/reports/reconcile-*.md` (tanpa PII). | SUB | **Exit 0 (12 cek PASS pada jalur pg) = GO data. Exit 1 = NO-GO**: satu selisih apa pun (baris per tabel, saldo per user/total, escrow `held`, payment `paid`, withdrawal, jumlah file per bucket, URL) = berhenti; jangan lanjut ke langkah 22. Exit 4: ulang. | Perbaiki / muat ulang (idempoten); tidak ada publik terdampak. |
+| 22 | Verifikasi pasca-load (SQL) | Lampiran A.6-A.9: 15 `auth.users`, 14 `users`; **admin hanya `6a8cd8c4002ecd2aac61`** (`app_metadata.role = 'admin'` dan `public.users.role = 'admin'`, aktif); `finance_reconciliation` tanpa `diff <> 0`; 8 bucket, 35 tabel; hash Argon2 11/2/2 utuh. Setelah ini PEM memutuskan nasib folder backup asli (K7, X3); jangan hapus sebelum langkah 23 selesai. | SUB | Semua cocok. Selisih tak terjelaskan = NO-GO. | Muat ulang. |
+| 23 | Dump manual + backup GitHub (titik pulih) | (a) Dump manual terenkripsi dengan `scripts/migration/backup-supabase/backup-local.sh` (`BACKUP_DB_URL=<prod session pooler> AGE_RECIPIENT=<public key> ... prod`), simpan di `~/migration-data/backups/`. (b) PEM menjalankan workflow **Backup Supabase** manual (`include_storage` true) terhadap secret prod; artifact `supabase-db-<id>` dan `supabase-storage-<id>` ada. (c) PEM menguji dekripsi (runbook/backup-restore.md §5.0 dan §5.3). Free tidak punya backup bawaan: ini satu-satunya titik pulih. | SUB + PEM | Artefak ada, ukuran > 0, ekstensi `.age`; `pg_restore -l` / `tar tzf` terbaca. | Backup lama tetap ada. |
+| 24 | Aktifkan cron prod | Lampiran A.5 (aktifkan 4 job). Cron manual untuk uji: S15. | SUB | 4 baris `active = true`. | Nonaktifkan lagi (A.5). |
 
-| No | Langkah | Perintah / aksi persis | Pemilik | Durasi | Verifikasi / keluaran | Rollback |
-|---|---|---|---|---|---|---|
-| 25 | Mulai jendela + pra-kondisi | Catat jam T0. Prod Supabase wajib kosong: Lampiran A.4 (semua hitungan nol, `auth.users` = 0, `migration_rejects` = 0). Appwrite: nol payment `pending`, nol escrow `releasing`, nol withdrawal `processing` (hasil langkah 21 masih berlaku). | ENGINEER | = durasi gladi (§4); tabel diisi dari progress/fase-09.md | Semua nol. Bila prod tidak kosong: **berhenti**, bersihkan lewat PEMILIK (hapus user uji) atau NO-GO. | Batalkan jendela (belum ada perubahan). |
-| 26 | **Freeze Appwrite (write dihentikan)** | PEMILIK di Appwrite Console project **prod** `6a8c45ef0023ae195594`: (a) Overview > Platforms: hapus semua platform Web (daftar sudah dicatat di langkah 13; browser lama tidak bisa menulis, sedangkan API key server tetap jalan); (b) Functions: nonaktifkan semua yang tersisa (termasuk cron/event); (c) opsional: matikan metode Auth Email/Password dan OAuth. | PEMILIK | = durasi gladi (§4 baris 26-27); tabel diisi dari progress/fase-09.md | Console: tidak ada eksekusi berjalan dalam 5 menit terakhir. | Rollback A langkah A4 (pulihkan dari catatan langkah 13). |
-| 27 | Verifikasi freeze | ENGINEER: `node export-appwrite.ts --appwrite prod --target local --kind test --dry-run` dua kali berselang >= 5 menit. Buka app lama (cache DNS) dan coba aksi tulis: harus gagal. Verifikasi mekanisme freeze ini **belum pernah diuji pada project prod**: catat hasil dan, bila bisa, ujikan lebih dulu di Appwrite staging pada gladi. | ENGINEER | = durasi gladi (§4 baris 26-27) | Total tiap tabel sama di kedua hitungan dan sama dengan langkah 21. Bila bertambah: ada tulis lolos, **NO-GO**, rollback A. | Rollback A. |
-| 28 | DNS pindah + akses publik Netlify | (a) PEMILIK: site user dan admin Netlify > **Publish deploy**: user = **D1** (`MAINTENANCE_MODE=1`), admin = deploy admin. (b) Visitor access kedua site > *Netlify team login* = **non-production deploys only** (runbook Netlify C.3). (c) Appwrite Console > Domains > marketiv.id: apex A `75.2.60.5`, `www` CNAME `marketiv-production.netlify.app` (hapus record lama nama yang sama; **jangan** sentuh `api`, `api-admin`, MX, SPF, DKIM, DMARC; bila ada CAA, izinkan `letsencrypt.org`). Record `admin` **belum** diubah (langkah 45). Netlify > Domain management > Verify DNS configuration. | PEMILIK | = durasi gladi (§4 baris 28-29); tabel diisi dari progress/fase-09.md | `dig +short marketiv.id @1.1.1.1` dan `@8.8.8.8` = `75.2.60.5`; `www` = target Netlify. | Rollback A langkah A3. |
-| 29 | Verifikasi propagasi, sertifikat, maintenance | ENGINEER: `dig +short marketiv.id @1.1.1.1`, `@8.8.8.8`; `curl -sS -o /dev/null -w "%{http_code}\n" https://marketiv.id/` = **503**; `curl -sS https://marketiv.id/api/health` = ok + `maintenance: true`. PEMILIK: Netlify > HTTPS: sertifikat `marketiv.id`/`www` aktif, aktifkan Force HTTPS. | ENGINEER | = durasi gladi (§4 baris 28-29) | 503 + sertifikat valid + health ok. Pekerjaan data (31-37) **tidak** menunggu sertifikat, tetapi langkah 42+ butuh. Bila sertifikat belum terbit dalam batas `P_dns_cert`: klik Verify DNS / Renew certificate; bila tetap gagal sampai `T0 + 0,6 x J_gladi`, PEMILIK memutuskan batal. | Rollback A langkah A3. |
-| 30 | Matikan cron prod | Lampiran A.5 (SQL Editor prod): nonaktifkan 4 job `pg_cron` selama load (mencegah `expire_stale_claims` / `auto_approve_orders` mengubah baris yang baru dimuat dan menggeser hitungan reconcile). | ENGINEER | = durasi gladi (§4 baris 30) | `select jobname, active from cron.job` = 4 baris `active = false`. | Lampiran A.5 (aktifkan kembali). |
-| 31 | Export data Appwrite | `node export-appwrite.ts --appwrite prod --target prod --kind cutover --run-id "$RUN_ID"` | ENGINEER | = durasi gladi (§4 baris 31) | Exit 0. `$RUN_DIR/export/manifest.json`: jumlah baris per tabel = total Appwrite = hasil langkah 27; `export/auth/users.jsonl` = 15 akun. Exit 1 = ada tabel selisih: **NO-GO**. Exit 4: ulang dengan `--resume`. | Hapus `$RUN_DIR` (PII). Appwrite tidak berubah. |
-| 32 | Export storage | `node export-storage.ts --appwrite prod --target prod --kind cutover --run-dir "$RUN_DIR"` | ENGINEER | = durasi gladi (§4 baris 32) | Exit 0; manifest file per bucket = hasil langkah 12/21; `rejects/export-storage.jsonl` kosong atau dijelaskan. Exit 4: `--resume`. | Hapus `$RUN_DIR`. |
-| 33 | Impor user (Auth) | Dahulu: `node import-users.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR" --dry-run`<br>Lalu: `node import-users.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR" --require-empty`<br>(`--require-empty` hanya pada eksekusi pertama; ulang setelah interupsi dengan `--resume`. `--no-passwords` **tidak** dipakai kecuali Plan B §9.3.) | ENGINEER | = durasi gladi (§4 baris 33) | Exit 0; 15 `auth.users`; `legacy_user_map` terisi; kolom password: Lampiran A.6 = 11 / 2 / 2 (varian 1 / varian 2 / tanpa password). | Hapus user Auth lewat dashboard bila batal; project tetap kosong untuk ulang. |
-| 34 | Transform dan load | Dahulu `--dry-run`, lalu: `node transform-load.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR"`<br>(`--refresh` dan `--allow-reject` hanya untuk gladi/ulang; **jangan** dipakai di cutover tanpa membaca README skrip dan keputusan PEMILIK.) | ENGINEER | = durasi gladi (§4 baris 34) | Exit 0 dan `migration_rejects` = 0. Transform A1 (6 campaign `active` menjadi `draft`, `remaining_budget` 0, `published_at` null) bila audit langkah 12 masih menunjukkannya. Exit 1 = ada reject: lihat Lampiran A.7; reject tak terjelaskan = **NO-GO**. | Idempoten: ulang tanpa reset. Hapus `$RUN_DIR` bila batal total. |
-| 35 | Salin file ke Supabase Storage (upload) | `node copy-storage.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR" --phase upload` | ENGINEER | = durasi gladi (§4 baris 35) | Exit 0; jumlah objek per bucket Supabase = jumlah file export; file privat yang nyasar di `campaign-assets` dipindah ke bucket privat. | Idempoten; objek boleh ditimpa saat ulang. |
-| 36 | Tulis ulang URL (rewrite) | `APP_ORIGIN="https://marketiv.id" node copy-storage.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR" --phase rewrite` | ENGINEER | = durasi gladi (§4 baris 36) | Exit 0; kolom `logo_url`, `avatar_url`, `banner_url`, `thumbnail_url`, `file_url`, `evidence_url_snapshot` tidak lagi berisi pola `/storage/buckets/.../files/.../view?project=`. | Idempoten; ulang `--phase rewrite`. |
-| 37 | **Reconcile = GO/NO-GO data** | `APP_ORIGIN="https://marketiv.id" node reconcile.ts --target prod --confirm-ref "$SUPABASE_PROD_REF" --run-dir "$RUN_DIR" --fail-on-warn --cutover`<br>Laporan: `$RUN_DIR/reports/reconcile-*.md`. | ENGINEER | = durasi gladi (§4 baris 37) | **Exit 0 = GO data. Exit 1 = NO-GO: berhenti dan jalankan rollback A (§9.1).** Satu selisih (baris per tabel sumber vs target - rejects, saldo per user dan total, escrow `held`, payment `paid`, withdrawal `requested`/`processing`, jumlah file per bucket, HEAD URL non-200) = NO-GO. Exit 4: ulang. | Rollback A. |
-| 38 | Verifikasi pasca-load (SQL) | Lampiran A.6-A.8: jumlah `auth.users` = 15 dan `public.users` sesuai export; **admin hanya `6a8cd8c4002ecd2aac61`** (`app_metadata.role = 'admin'` **dan** `public.users.role = 'admin'`, status `active`); `email_verified_at` terisi sesuai `emailVerification` Appwrite; `finance_reconciliation` tanpa `diff <> 0`; `migration_rejects` = 0. | ENGINEER | = durasi gladi (§4 baris 38-41) | Semua sesuai. Selisih tak terjelaskan = NO-GO. | Rollback A. |
-| 39 | Backup manual pasca-load (titik pulih) | Picu workflow backup manual (nama di runbook/backup-restore.md); tunggu artifact terenkripsi. | ENGINEER | = durasi gladi (§4 baris 38-41) | Artifact baru ada dan terenkripsi (cek ukuran > 0 dan ekstensi enkripsi). | Backup lama tetap ada. |
-| 40 | Aktifkan cron prod | Lampiran A.5 (aktifkan kembali 4 job). Cron manual untuk uji ada di langkah 42 (S15). | ENGINEER | = durasi gladi (§4 baris 38-41) | `select jobname, active from cron.job` = 4 baris `active = true`. | Nonaktifkan lagi (A.5). |
-| 41 | Midtrans Notification URL ke app baru | Midtrans Dashboard (environment sesuai keputusan langkah 9) > Settings > Configuration: Payment Notification URL = `https://marketiv.id/api/webhooks/midtrans`. Catatan: URL lama sudah dicatat (langkah 13). | PEMILIK | = durasi gladi (§4 baris 38-41) | URL tersimpan. | Kembalikan ke URL lama (catatan langkah 13). |
-| 42 | **Smoke test** (domain nyata, lewat bypass maintenance) | Jalankan tabel S1-S19 (§7). ENGINEER memberi cookie bypass (`POST /api/maintenance/bypass`, token dari password manager); kredensial akun uji internal hanya di password manager PEMILIK. Catat hasil tiap baris. | PEMILIK + ENGINEER | = durasi gladi (§4 baris 42-43) | Semua S-baris lulus, kecuali pengecualian GO-B (§8, hanya S5). | Rollback A. |
-| 43 | **GO/NO-GO akhir** | Terapkan kriteria §8. Keputusan oleh PEMILIK. Bila sudah melewati `T0 + J_gladi`: otomatis NO-GO. | PEMILIK | = durasi gladi (§4 baris 42-43) | Keputusan + jam tercatat. NO-GO = rollback A. | Rollback A. |
-| 44 | Lepas maintenance | PEMILIK: site user Netlify > Deploys > **Publish deploy D2**. Verifikasi: `curl -sS -o /dev/null -w "%{http_code}\n" https://marketiv.id/` = 200; `/api/health` = `maintenance: false`. (Cadangan bila publish gagal: §5.1 butir cadangan.) | PEMILIK | = durasi gladi (§4 baris 44-45; `P_lepas`) | Halaman publik 200; login uji pasca-buka berhasil. **T_buka dicatat** (awal batas 24 jam rollback B). | Publish D1 lagi (maintenance kembali, instan); lanjut rollback B atau A sesuai kondisi. |
-| 45 | DNS admin + tutup | (a) PEMILIK: Appwrite Console > Domains: `admin` CNAME `marketiv-admin.netlify.app`; Netlify admin > HTTPS aktif, Force HTTPS. (b) Cek login admin di `https://admin.marketiv.id`. (c) PEMILIK mengirim pengumuman "selesai". | PEMILIK | = durasi gladi (§4 baris 44-45) | `dig +short admin.marketiv.id`; admin login berhasil dan admin tunggal terkonfirmasi. | Kembalikan record `admin` dari catatan langkah 13. |
-| 46 | Pemantauan 2 jam pasca-buka | ENGINEER/PEMILIK: Netlify > Logs > Functions (5xx), Supabase Logs (Auth, API, Postgres), dashboard Midtrans (notifikasi gagal), `select * from public.finance_reconciliation where diff <> 0;` tiap 30 menit, `select jobid, status, return_message from cron.job_run_details order by start_time desc limit 20;`. | ENGINEER | 2 jam (di luar rumus jendela) | Tidak ada 5xx beruntun, tidak ada login gagal massal, tidak ada notifikasi Midtrans gagal, `diff` nol. Login gagal massal biasanya masalah hash: aktifkan Plan B (§9.3). | Rollback B (§10), bila memenuhi syarat. |
+### Fase C. Build produksi tanpa publish dan QA
 
-### Fase D. Pasca-cutover (T+1 s.d. T+30)
+| No | Langkah | Aksi persis | Siapa | Verifikasi / keluaran | Rollback |
+|---|---|---|---|---|---|
+| 25 | Merge ke `production` (tidak dipublish) | Prasyarat: langkah 11 dan 12 selesai, `npm run lint`, `npm run typecheck`, `npm test` di root dan `admin/` hijau. PEM menggabungkan PR `migrasi-supabase` → `production`. Dengan Auto publishing mati, kedua site membangun **deploy produksi berstatus Ready tetapi bukan Published** (publik masih situs lama). Catat ID deploy dan permalink `https://<deploy-id>--marketiv-production.netlify.app` dan `...--marketiv-admin.netlify.app`. Code freeze `production` sampai T+1. (Merge terjadi di sini, bukan di go-live, karena QA butuh deploy dari branch `production`; efek publik baru terjadi saat *Publish* di langkah 29.) | PEM (merge) + ORK | Dua deploy *Ready*, bukan *Published*; usage naik ≈ 30 kredit. | Abaikan deploy; produksi lama tidak terpengaruh. |
+| 26 | QA di permalink (login tim Netlify) | (a) Supabase prod Redirect URLs: tambah **sementara** `https://*--marketiv-production.netlify.app/**` dan `https://*--marketiv-admin.netlify.app/**`. (b) PEM + SUB menjalankan smoke §7 (baris bertanda "permalink"): login akun migrasi **dengan password asli** (QA pemilik), kedua varian hash, Google, reset OTP, data asli tampil, campaign `draft`, upload, chat realtime, admin, cron manual. Webhook Midtrans tidak dapat diuji di permalink (401 login tim). Bersihkan data uji. | PEM + SUB | Semua baris permalink lulus (§7). Login varian 1 gagal = putusan GO-B/NO-GO (§8, K11). | Perbaiki, ulang build (kredit) atau NO-GO. |
+| 27 | **GO/NO-GO H-1** | Periksa P1-P13 satu per satu; catat di `progress/fase-10.md`. Jadwalkan T0 (K8); Sehan konfirmasi hadir; pemilik mengosongkan jadwal sampai T0 + 4 jam. Pastikan K1, K2, K3, K4, K5, K6, K9 tertulis. | PEM + ORK + SEH | Keputusan tertulis. Satu prasyarat gagal = NO-GO, jadwal ulang. | Jadwal ulang. |
 
-| No | Langkah | Perintah / aksi persis | Pemilik | Durasi | Verifikasi / keluaran | Rollback |
-|---|---|---|---|---|---|---|
-| 47 | Pemantauan harian T+1 s.d. T+7 | Tiap hari: `select * from public.finance_reconciliation where diff <> 0;` (harus kosong); status project Supabase prod (bukan paused); run backup harian OTOMATIS sukses dan artifact terenkripsi ada; `cron.job_run_details` tanpa error; Netlify Usage (kredit); Midtrans notifikasi; error login di log Supabase Auth. Catat di `progress/fase-10.md`. | ENGINEER | di luar jendela | Semua hijau selama 7 hari. | Rollback B hanya dalam 24 jam pertama (§10); setelahnya roll-forward. |
-| 48 | Naikkan TTL, rapikan Netlify | T+1 (stabil 24 jam): TTL apex/`www`/`admin` kembali ke nilai catatan langkah 13. Tetapkan keputusan **roll-forward saja** (rollback B tertutup). Setelah T+1 code freeze dicabut. | PEMILIK | di luar jendela | `dig` menunjukkan TTL baru. | Turunkan TTL lagi bila perlu rollback. |
-| 49 | Batas rollback B terlewati | Pada `T_buka + 24 jam` PEMILIK mencatat bahwa rollback B tidak lagi tersedia; masalah ditangani maju (perbaiki di Supabase, hotfix). | PEMILIK | di luar jendela | Catatan di `progress/fase-10.md`. | n/a |
-| 50 | Stabil 7 hari: matikan Appwrite Sites, aktifkan kembali auto-publish | T+7: bila langkah 47 hijau, PEMILIK mematikan Appwrite Sites (user dan admin; runbook Netlify D) **tanpa** menghapus custom domain API `api.*` (belum, lihat langkah 55); kedua site Netlify > **Start auto publishing**. Mulai Fase 11 ([11-cleanup.md](./11-cleanup.md)). | PEMILIK | di luar jendela | Appwrite Sites off; deploy produksi berikutnya otomatis. | Hidupkan lagi Sites (selama project belum dihapus). |
-| 51 | Pindahkan DNS keluar dari Appwrite | T+7 s.d. T+14 (bukan di malam cutover). PEMILIK memilih DNS host jangka panjang (**Netlify DNS** atau **DNS Hostinger**; verifikasi ketersediaan di plan Free). Salin **semua** record dari catatan langkah 13 dan record hasil cutover ke zona baru; bandingkan satu per satu; baru ganti nameserver di registrar Hostinger dari `ns1.appwrite.zone`/`ns2.appwrite.zone`. Sampai propagasi NS selesai, **dua zona harus identik**. Jangan ubah record `api*` sebelum langkah 55 selesai. | PEMILIK | di luar jendela | `dig NS marketiv.id` menunjuk nameserver baru; apex, `www`, `admin`, MX, SPF, DKIM, DMARC, `api*` tetap menjawab; email uji masuk/keluar. | Ganti NS kembali ke Appwrite (selama project masih ada). |
-| 52 | Ukur kredit Netlify | T+14: Team > Usage, tulis pemakaian dan perkiraan bulanan di `progress/fase-10.md` (menutup butir "ukur kredit" Fase 1). | PEMILIK | di luar jendela | Angka tercatat. | n/a |
-| 53 | Arsip akhir Appwrite | T+28 s.d. T+30, sebelum project dilepas. ENGINEER: `node export-appwrite.ts --appwrite prod --target local --kind cutover --run-id "$(date -u +%Y%m%dT%H%M%SZ)-cutover-archive"`, lalu `node export-storage.ts --appwrite prod --target local --kind cutover --run-dir "$MIGRATION_DATA_ROOT/<run-id>"` (isi hanya yang masih ada di Appwrite Free; tulis apa yang hilang). Enkripsi: `tar -C "$MIGRATION_DATA_ROOT" -cf - <run-id> \| age -r "$AGE_RECIPIENT" -o <run-id>.tar.age`, lalu uji dekripsi oleh PEMILIK (kunci privat hanya milik PEMILIK) dan hapus plaintext (langkah 54). | ENGINEER + PEMILIK | di luar jendela | Arsip `.tar.age` terbaca dan manifest cocok; lokasi dan masa simpan arsip (usulan: 90 hari lalu hapus, kecuali ada kewajiban lain) diputuskan PEMILIK. | Ulangi. |
-| 54 | **Hapus dump migrasi** (T+30) | Lihat prosedur §11. | ENGINEER + PEMILIK | di luar jendela | Bukti tercatat di `progress/fase-10.md`. | Tidak dapat dibatalkan: pastikan arsip terenkripsi (langkah 53) terverifikasi dulu. |
-| 55 | Lepas project Appwrite | T+30, hanya bila semua benar: (1) arsip akhir terverifikasi, (2) nameserver sudah pindah dan stabil (langkah 51), (3) tidak ada record DNS lagi yang bergantung pada Appwrite (`api`, `api-admin`, `api-staging`, `api-admin-staging` dihapus), (4) Fase 11 menghapus env/kode Appwrite, (5) tidak ada rollback tertunda. PEMILIK menghapus project prod `6a8c45ef0023ae195594` dan project staging `69f9d45b00315cb0ec2f` di Appwrite Console. | PEMILIK | di luar jendela | Console tanpa project; domain tetap hidup (cek `dig` dan akses `https://marketiv.id`). | **Tidak dapat dibatalkan.** |
+### Fase D. Go-live (butuh "GO CUTOVER" dan kehadiran Sehan)
 
-## 7. Smoke test terperinci (langkah 42)
+| No | Langkah | Aksi persis | Siapa | Verifikasi / keluaran | Rollback |
+|---|---|---|---|---|---|
+| 28 | **Persetujuan go-live** | Pra-cek singkat: dump/backup terbaru <= 24 jam (ulang langkah 23 bila lebih), snapshot zona §6 siap di tangan, status Supabase prod bukan paused, kredit Netlify, Sehan hadir. **PEM mengetik "GO CUTOVER" di chat**; ORK mencatat jam T0. Tanpa kalimat itu, langkah 29-35 **tidak dijalankan**. | PEM + ORK + SEH | Jam T0 dan kalimat persetujuan tercatat. | Tunda. |
+| 29 | Publish kedua site + Visitor access publik (X1) | Site user dan admin > Deploys > deploy langkah 25 > **Publish deploy**. Lalu di kedua site Visitor access dari login tim ke **non-production deploys only** (publik pada Production; preview/branch tetap terlindungi). Auto publishing tetap mati. | PEM | `https://marketiv-production.netlify.app` (atau permalink) dan `marketiv-admin.netlify.app` terbuka tanpa login tim. | Visitor access kembali login tim (§9). |
+| 30 | Ubah DNS di hPanel | hPanel Hostinger > DNS `marketiv.id`: ubah **hanya** `ALIAS @`, `CNAME www`, dan **tambah** `CNAME admin` ke nilai target Netlify di changeset DNS go-live (disusun sub agen S-H; lihat changeset DNS; nilai di sini **TBD-S-H**: apex = `TBD-S-H`, `www` = `TBD-S-H`, `admin` = `TBD-S-H`). Jangan menyentuh MX, SPF, DKIM, DMARC, Mailtrap, `autodiscover`, `autoconfig`, `ftp`, `staging`, `finance`. TTL 300. Catat jam T_dns. SEH membandingkan tiap record dengan changeset. | PEM + SEH | hPanel menampilkan 3 perubahan; sisa 18 record persis §6. | Kembalikan ke tabel §6 (R-B). |
+| 31 | Propagasi, sertifikat, Force HTTPS | SUB: `dig +short marketiv.id @1.1.1.1` dan `@8.8.8.8`, `dig +short www.marketiv.id`, `dig +short admin.marketiv.id` = target changeset. PEM: Netlify (kedua site) > Domain management > **Verify DNS configuration**; tunggu sertifikat `marketiv.id`, `www`, `admin`; aktifkan **Force HTTPS**. Bila perlu *Renew certificate* (batas §4). | SUB + PEM | `curl -sS -o /dev/null -w "%{http_code}\n" https://marketiv.id/` = 200 dengan sertifikat valid (tanpa peringatan); `www` mengarah ke apex; `https://admin.marketiv.id` 200. | R-B bila melewati `T_dns + 60 menit`. |
+| 32 | Midtrans Notification URL production | Dashboard Midtrans (**production**, K5) > Settings > Configuration > Payment Notification URL = `https://marketiv.id/api/webhooks/midtrans`. Dilakukan **setelah** sertifikat valid. URL lama tercatat di langkah 9. | PEM | URL tersimpan; tes notifikasi dari dashboard = diterima. | Kembalikan ke URL lama. |
+| 33 | **Smoke test produksi** (domain nyata) | Jalankan §7 (semua baris, S14 di sini). Kredensial akun uji internal hanya di password manager PEM. Catat hasil tiap baris; SEH pemeriksa kedua. Bersihkan data uji. | PEM + SUB + SEH | Semua baris lulus (S14 boleh "ditunda" bila Midtrans production belum aktif, keputusan tertulis). | R-B bila NO-GO. |
+| 34 | **GO/NO-GO akhir**, catat T_buka | Terapkan §8. NO-GO = rollback (§9). Bila GO: catat T_buka; umumkan "selesai" (opsional, K10). | PEM | Keputusan + jam tercatat. | R-B. |
+| 35 | Pemantauan 2 jam | Tiap 30 menit: Netlify > Logs > Functions (5xx), Supabase Logs (Auth, API, Postgres), dashboard Midtrans (notifikasi gagal), `select * from public.finance_reconciliation where diff <> 0;` (kosong), `select jobid, status, return_message from cron.job_run_details order by start_time desc limit 20;`. Sentry browser tidak aktif, jadi log Netlify/Supabase adalah alat utama. | SUB + SEH | Tidak ada 5xx beruntun, tidak ada login gagal massal (biasanya hash: Plan B §10), tidak ada notifikasi Midtrans gagal, `diff` nol. | R-B/R-C sesuai kondisi. |
 
-Dilakukan di domain nyata (`https://marketiv.id`, `https://admin.marketiv.id`) dengan bypass maintenance. Kredensial akun uji internal hanya di password manager PEMILIK; **tidak pernah ditulis di dokumen, chat, atau log**. ENGINEER menyediakan daftar ID Auth lama per varian hash dari export (hitungan dan ID lama saja, tanpa email dan tanpa hash) supaya PEMILIK tahu akun internal mana memakai varian yang mana.
+### Fase E. Pasca-cutover
 
-| ID | Skenario | Cara | Hasil yang diharapkan | Jika gagal |
-|---|---|---|---|---|
-| S1 | Maintenance + health | `curl` ke `/` tanpa bypass; ke `/api/health` | 503 untuk publik; health ok (`maintenance: true`) | Periksa deploy D1 yang dipublish |
-| S2 | Login UMKM (password lama) | Akun UMKM internal | Masuk ke dashboard UMKM; data asli (bukan mock) tampil; campaign hasil transform A1 berstatus `draft` | NO-GO |
-| S3 | Login kreator (password lama) | Akun kreator internal | Dashboard kreator; profil dan klaim tampil | NO-GO |
-| S4 | Login admin | Akun admin `6a8cd8c4002ecd2aac61` di app admin (lewat deploy admin yang dipublish) | Dashboard admin; antrean submission, withdrawal, rate card validation terbuka tanpa error. **Admin hanya satu** (Lampiran A.8). Akun non-admin ditolak di admin | NO-GO |
-| S5 | Login hash varian 1: `m=65536,t=4,p=3` (**11 user**; belum pernah diuji login nyata di Supabase; **risiko tinggi**) | Login dengan akun internal berhash varian 1 (dari daftar ENGINEER). Bila tidak ada akun internal berhash varian 1: andalkan uji sintetis langkah 14 dan catat | Login berhasil. **Gagal = GO-B (§8)** hanya bila S8 (reset OTP) lulus dan PEMILIK memilih Plan B §9.3; selain itu NO-GO | Plan B §9.3 |
-| S6 | Login hash varian 2: `m=7168,t=5,p=1` (**2 user**; terbukti login nyata di Spike 1) | Akun internal berhash varian 2, atau uji sintetis | Login berhasil | NO-GO |
-| S7 | Login Google (**2 user Google tanpa password**) | PEMILIK login Google dengan akun yang cocok; sebelum dan sesudah: Lampiran A.6 (hitungan `auth.users`) | Masuk ke akun yang **sama** (tidak membuat user baru; `auth.users` tetap 15); identitas Google tertaut berdasarkan email | NO-GO bila membuat akun ganda; bila kurang konfigurasi Google (langkah 7), perbaiki dan ulang |
-| S8 | Reset password via OTP (jalur Plan B) | "Lupa password" untuk satu akun internal: OTP tiba di inbox (SMTP prod), set password baru, login | Berhasil; sesi lama dicabut | NO-GO (jalur pemulihan wajib hidup) |
-| S9 | Saldo dan escrow | Lihat halaman saldo/wallet UMKM dan kreator; admin: ringkasan keuangan | Angka sama dengan laporan reconcile (baseline: saldo semua 0, tabel uang kosong); `finance_reconciliation` tanpa `diff <> 0` | NO-GO |
-| S10 | Upload file | Upload avatar (bucket publik), lalu satu dokumen privat (`user-files`, signed upload + confirm); lalu hapus keduanya | Berhasil; `user_storage_usage.used_bytes` naik lalu turun | NO-GO |
-| S11 | Buka file hasil migrasi | Buka logo UMKM, thumbnail campaign, avatar (publik); satu file privat bila ada (signed URL lewat route) | Semua 200; tidak ada URL pola Appwrite tersisa | NO-GO |
-| S12 | Chat realtime | Dua browser, dua akun (UMKM dan kreator internal), satu percakapan; kirim pesan | Pesan muncul di sisi lain **tanpa refresh**; notifikasi realtime masuk | NO-GO (Realtime/publikasi) |
-| S13 | Admin: antrean dan aksi baca | Buka antrean submission, withdrawal, rate card validation, banding | Terbuka tanpa error 5xx | NO-GO |
-| S14 | Pembayaran | **Midtrans production** (bila disertifikasi): bayar nominal terkecil, pastikan webhook masuk (payment `paid`, escrow/budget sesuai), lalu refund di dashboard Midtrans dan catat di ledger lewat jalur yang disediakan (`admin_refund_escrow` bila relevan); `finance_reconciliation` nol. **Sandbox**: ulangi dengan kunci sandbox. Bila production belum aktif: ditulis "ditunda" dan tidak membuka pembayaran riil ke user | Payment `paid` dan ledger konsisten; saldo akhir kembali ke nol | NO-GO bila webhook gagal atau diff ≠ 0 |
-| S15 | Cron manual | SQL Editor: `select private.expire_stale_claims();` `select private.auto_approve_orders();` `select private.reconcile_release_escrow();` `select private.fee_rate_flip_check();` lalu Lampiran A.5 (4 job aktif) | Tanpa error; tidak ada perubahan uang tak terduga | NO-GO |
-| S16 | Email | Register/verifikasi OTP ke inbox nyata | Email tiba, tidak masuk spam, kode berlaku 15 menit | NO-GO (SMTP/DNS) |
-| S17 | Halaman publik dan domain | `https://marketiv.id`, `https://www.marketiv.id` (redirect ke apex), sertifikat valid, Force HTTPS | 200/301 benar; tanpa peringatan sertifikat | Tahan buka sampai beres |
-| S18 | Chatbot | `/api/chat` menjawab | Respons wajar (kredensial AI terisi) | Perbaiki env; tidak memblokir bila lainnya hijau, putuskan PEMILIK |
-| S19 | Sesi terpisah user vs admin | Login admin di browser yang sama dengan sesi user | Sesi user tidak ikut keluar/terambil (domain terpisah) | NO-GO |
+| No | Langkah | Aksi persis | Siapa | Verifikasi / keluaran | Rollback |
+|---|---|---|---|---|---|
+| 36 | Harian T+1 s.d. T+7 | `finance_reconciliation` tanpa `diff <> 0`; project Supabase prod **tidak paused** (FREE menjeda project tidak aktif); run backup harian sukses dan artifact terenkripsi ada (cron aktif hanya bila workflow di branch default); `cron.job_run_details` tanpa error; Netlify Usage; Midtrans; log Auth. Catat di `progress/fase-10.md`. | SUB | Hijau 7 hari. | Roll-forward. |
+| 37 | Cabut redirect sementara | T+1: hapus Redirect URL permalink `*--marketiv-*.netlify.app` di Supabase prod (langkah 26a). Code freeze `production` dicabut. | PEM | Redirect URL hanya tiga domain final. | n/a |
+| 38 | Batas rollback DNS | Pada `T_buka + 24 jam`: tulis bahwa rollback DNS tidak lagi dianjurkan (ada tulis user di Supabase yang tak terlihat situs lama). Masalah ditangani maju (§9 R-C). | PEM | Catatan di `progress/fase-10.md`. | n/a |
+| 39 | Auto publishing (K10) | Putuskan kapan **Start auto publishing** dinyalakan lagi di kedua site. Selama mati, merge ke `production` tidak otomatis live; rilis = *Publish deploy* manual. | PEM | Keputusan tertulis. | n/a |
+| 40 | Ukur kredit Netlify | T+14: Team > Usage; tulis pemakaian dan perkiraan bulanan di `progress/fase-10.md`. | PEM | Angka tercatat. | n/a |
+| 41 | Keputusan situs lama dan zona | Putuskan nasib hosting lama yang masih melayani `staging.marketiv.id`, `finance.marketiv.id`, `ftp` (K2) dan kontrak Hostinger. Tidak ada pemindahan nameserver (sudah Hostinger). | PEM | Keputusan tertulis. | n/a |
+| 42 | **Hapus dump migrasi** (T+30) dan Fase 11 | §11 (termasuk folder backup asli bila belum, X3); lalu [11-cleanup.md](./11-cleanup.md). Tidak ada arsip akhir Appwrite maupun pelepasan project Appwrite (tidak dapat diakses). | SUB + PEM | Bukti di `progress/fase-10.md`. | Tidak dapat dibatalkan: pastikan arsip `.tar.age` terenkripsi utuh. |
+
+## 6. DNS: snapshot zona Hostinger dan changeset go-live
+
+Snapshot zona `marketiv.id` sebelum go-live (20 record; sumber: brief orkestrator 2026-12-18, nilai CNAME/MX/TXT dikonfirmasi dengan `dig` publik). Ini **pembanding rollback**: setelah rollback, zona harus persis sama. Kolom TTL yang kosong dicatat PEM dari hPanel di langkah 13.
+
+| # | Nama | Tipe | Nilai | TTL | Berubah saat go-live |
+|---|---|---|---|---|---|
+| 1 | `@` | ALIAS | `marketiv.id.cdn.hstgr.net` | 300 | **Ya** (TBD-S-H) |
+| 2 | `www` | CNAME | `www.marketiv.id.cdn.hstgr.net` | 300 | **Ya** (TBD-S-H) |
+| 3 | `@` | MX | prioritas 5 `mx1.hostinger.com` | | Tidak |
+| 4 | `@` | MX | prioritas 10 `mx2.hostinger.com` | | Tidak |
+| 5 | `@` | TXT | `v=spf1 include:_spf.mail.hostinger.com ~all` | | Tidak (SPF diubah hanya di langkah 6 bila K4 butuh) |
+| 6 | `_dmarc` | TXT | `v=DMARC1; p=none` | | Tidak |
+| 7 | `hostingermail-a._domainkey` | CNAME | `hostingermail-a.dkim.mail.hostinger.com` | | Tidak |
+| 8 | `hostingermail-b._domainkey` | CNAME | `hostingermail-b.dkim.mail.hostinger.com` | | Tidak |
+| 9 | `hostingermail-c._domainkey` | CNAME | `hostingermail-c.dkim.mail.hostinger.com` | | Tidak |
+| 10 | `rwmt1._domainkey` | CNAME | `rwmt1.dkim.smtp.mailtrap.live` | | Tidak |
+| 11 | `rwmt2._domainkey` | CNAME | `rwmt2.dkim.smtp.mailtrap.live` | | Tidak |
+| 12 | `mt-link` | CNAME | `t.mailtrap.live` | | Tidak |
+| 13 | `mt31` | CNAME | `smtp.mailtrap.live` | | Tidak |
+| 14 | `autodiscover` | CNAME | `autodiscover.mail.hostinger.com` | | Tidak |
+| 15 | `autoconfig` | CNAME | `autoconfig.mail.hostinger.com` | | Tidak |
+| 16 | `ftp` | A | `153.92.11.103` (hasil `dig`) | | Tidak |
+| 17 | `staging` | A | `153.92.11.103` (per brief; salin ulang dari hPanel) | | Tidak (K2) |
+| 18 | `staging` | AAAA | salin dari hPanel | | Tidak (K2) |
+| 19 | `finance` | A | `153.92.11.103` (per brief; salin ulang dari hPanel) | | Tidak (K2) |
+| 20 | `finance` | AAAA | salin dari hPanel | | Tidak (K2) |
+
+Catatan:
+- **Selisih yang perlu dicek PEM di langkah 13.** `dig` publik (2026-12-18) untuk `staging`, `finance`, dan apex mengembalikan IP CDN Hostinger yang berputar dengan TTL 60 (bukan `153.92.11.103`); hanya `ftp` yang menjawab `153.92.11.103`. Kemungkinan record zona di-proxy CDN Hostinger. Nilai zona yang benar dibaca dari hPanel dan dipakai sebagai snapshot; jangan mengandalkan `dig` untuk nilai A/AAAA.
+- Record baru go-live: `admin` CNAME (target TBD-S-H). **Tidak dibuat:** `midtrans-webhook` (NXDOMAIN, tidak dipakai), `api*` (Appwrite; tidak ada).
+- Changeset go-live **detail** (nilai target Netlify per record, urutan, verifikasi) disusun sub agen S-H: lihat changeset DNS (tautan ditambahkan ORK saat berkas itu digabung). Dokumen ini **tidak** mengarang nilai Netlify; tempat kosongnya `TBD-S-H`.
+- MX/SPF/DKIM/DMARC: perubahan apex `ALIAS` tidak boleh menghapus record lain di apex; verifikasi setelah ubah dengan `dig MX marketiv.id` dan `dig TXT marketiv.id` (harus sama dengan tabel).
+
+## 7. Smoke test (langkah 26 di permalink; langkah 33 di domain nyata)
+
+Kredensial akun uji internal hanya di password manager PEM; **tidak pernah ditulis di dokumen, chat, atau log**. SUB menyediakan daftar ID Auth lama per varian hash dari backup (hitungan dan ID lama saja; tanpa email dan hash). Kolom **Di**: P = permalink (langkah 26), D = domain nyata (langkah 33); "P+D" = dua-duanya.
+
+| ID | Di | Skenario | Cara | Hasil yang diharapkan | Jika gagal |
+|---|---|---|---|---|---|
+| S1 | D | Domain + sertifikat | `https://marketiv.id`, `https://www.marketiv.id` (ke apex), `https://admin.marketiv.id`; `/api/health/after` | 200/301 benar, sertifikat valid, Force HTTPS | Tahan, perbaiki DNS/sertifikat; lewat batas §4 = R-B |
+| S2 | P+D | Login UMKM (password lama) | Akun UMKM internal | Dashboard UMKM; data asli (bukan mock); campaign hasil transform A1 berstatus `draft` | NO-GO |
+| S3 | P+D | Login kreator (password lama) | Akun kreator internal | Dashboard kreator; profil dan klaim tampil | NO-GO |
+| S4 | P+D | Login admin | Akun admin `6a8cd8c4002ecd2aac61` di app admin | Dashboard admin; antrean terbuka tanpa error. **Admin hanya satu** (A.8). Non-admin ditolak di admin | NO-GO |
+| S5 | P+D | Hash varian 1 `m=65536,t=4,p=3` (**11 user**) | Login akun internal berhash varian 1. Varian ini lulus di GoTrue staging dengan akun sintetis (`login-hash-check.ts`); ini uji dengan **password asli** | Login berhasil. Gagal = GO-B (§8) hanya bila S8 lulus dan PEM memilih Plan B (K11); selain itu NO-GO | Plan B §10 |
+| S6 | P+D | Hash varian 2 `m=7168,t=5,p=1` (**2 user**) | Akun internal varian 2 | Login berhasil | NO-GO |
+| S7 | P+D | Login Google (**2 user Google tanpa password**) | PEM login Google; sebelum dan sesudah: A.6 | Masuk ke akun yang **sama**; `auth.users` tetap 15 | NO-GO bila membuat akun ganda; kurang konfigurasi = perbaiki dan ulang |
+| S8 | P+D | Reset password via OTP | "Lupa password" satu akun internal | OTP tiba (SMTP prod), set password baru, login; sesi lama dicabut | NO-GO (jalur pemulihan wajib hidup) |
+| S9 | P+D | Saldo dan escrow | Halaman wallet UMKM/kreator; admin: ringkasan keuangan | Sama dengan laporan reconcile (saldo semua 0, tabel uang kosong); `finance_reconciliation` tanpa `diff <> 0` | NO-GO |
+| S10 | P+D | Upload file | Avatar (publik), satu dokumen privat (`user-files`, signed upload + confirm), lalu hapus | Berhasil; `user_storage_usage.used_bytes` naik lalu turun | NO-GO |
+| S11 | P+D | Buka file hasil migrasi | Logo UMKM, thumbnail campaign, avatar (publik 200); file privat via route | Semua 200; tidak ada URL pola Appwrite tersisa. Referensi privat berbentuk `https://marketiv.id/api/files/...` baru resolve penuh di D | NO-GO |
+| S12 | P+D | Chat realtime | Dua browser, dua akun, satu percakapan | Pesan dan notifikasi muncul **tanpa refresh** | NO-GO (Realtime) |
+| S13 | P+D | Admin: antrean baca | Submission, withdrawal, rate card validation, banding | Terbuka tanpa 5xx | NO-GO |
+| S14 | D | Pembayaran | **Production**: bayar nominal terkecil, pastikan webhook masuk (payment `paid`, escrow/budget sesuai), refund di dashboard Midtrans dan catat di ledger lewat jalur yang ada (`admin_refund_escrow` bila relevan); `finance_reconciliation` nol. **Sandbox**: ulangi dengan kunci sandbox. Production belum aktif: "ditunda", pembayaran riil tidak dibuka | `paid` dan ledger konsisten; saldo akhir kembali ke nol | NO-GO bila webhook gagal atau diff ≠ 0 |
+| S15 | P+D | Cron manual | `select private.expire_stale_claims();` `select private.auto_approve_orders();` `select private.reconcile_release_escrow();` `select private.fee_rate_flip_check();` lalu A.1 (4 job aktif) | Tanpa error; tidak ada perubahan uang tak terduga | NO-GO |
+| S16 | P+D | Email | Register/verifikasi OTP ke inbox nyata | Email tiba di inbox utama, kode berlaku 15 menit | NO-GO (SMTP/DNS) |
+| S17 | D | Email lama utuh | Kirim dan terima email uji di alamat `@marketiv.id` (Hostinger Mail); `dig MX`/`TXT` sama dengan §6 | MX/SPF/DKIM tidak berubah, email jalan | R-B segera (record tak sengaja berubah) |
+| S18 | P+D | Chatbot | `/api/chat` menjawab | Respons wajar | Perbaiki env; tidak memblokir bila lain hijau (putuskan PEM) |
+| S19 | D | Sesi user vs admin terpisah | Login admin di browser yang sama dengan sesi user | Sesi user tidak ikut keluar/terambil | NO-GO |
 
 ## 8. Kriteria GO / NO-GO
 
-**GO** hanya bila **semua** terpenuhi: reconcile exit 0 (`--fail-on-warn --cutover`), semua baris smoke S1-S19 lulus (S14 boleh "ditunda" bila Midtrans production belum aktif, dengan keputusan PEMILIK tertulis), dan keputusan PEMILIK tercatat sebelum `T0 + J_gladi`.
+**GO muat data (langkah 21):** `reconcile` exit 0 dengan `--fail-on-warn --cutover`, `migration_rejects` tepat 2 (dua alasan yang disetujui), verifikasi SQL langkah 22 sesuai.
 
-**NO-GO** (rollback A) bila **salah satu**:
+**GO go-live (langkah 34):** semua baris smoke S1-S19 lulus (S14 boleh "ditunda" bila Midtrans production belum aktif, dengan keputusan PEM tertulis), keputusan PEM tercatat sebelum `T_dns + 60 menit`.
+
+**NO-GO (rollback §9)** bila salah satu:
 
 | # | Kriteria |
 |---|---|
-| N1 | Reconcile selisih apa pun (baris per tabel, saldo per user/total, escrow `held`, payment `paid`, withdrawal `requested`/`processing`, jumlah file per bucket). Satu selisih = NO-GO. |
-| N2 | `migration_rejects` > 0 yang **tak terjelaskan** (tidak ada di audit langkah 12 dengan keputusan tertulis). |
-| N3 | HEAD non-200 pada URL di DB (pemeriksaan URL `reconcile`). |
-| N4 | **Sampel login gagal:** akun internal varian 2, Google, atau akun mana pun di luar varian 1 gagal login. |
-| N5 | Jumlah `auth.users` atau `public.users` tidak sama dengan export; ada akun admin selain `6a8cd8c4002ecd2aac61`; 4 job cron tidak aktif. |
-| N6 | `finance_reconciliation` memiliki `diff <> 0`; atau webhook Midtrans gagal pada S14. |
-| N7 | Freeze Appwrite tidak terbukti (total berubah, langkah 27); atau export/storage exit 1. |
-| N8 | Sertifikat/maintenance tidak terverifikasi sampai batas `P_dns_cert`, atau error 5xx pada smoke. |
-| N9 | Waktu melewati `T0 + J_gladi` tanpa GO. |
+| N1 | Reconcile selisih apa pun (satu selisih = NO-GO). Berlaku di langkah 21: **jangan lanjut ke Fase C**. |
+| N2 | `migration_rejects` selain dua yang disetujui. |
+| N3 | URL di DB tidak resolve (cek URL `reconcile`). |
+| N4 | Sampel login gagal: akun varian 2, Google, admin, atau akun mana pun di luar varian 1. |
+| N5 | Jumlah `auth.users` atau `public.users` tidak sama dengan backup; ada admin selain `6a8cd8c4002ecd2aac61`; 4 job cron tidak aktif. |
+| N6 | `finance_reconciliation` punya `diff <> 0`; atau webhook Midtrans gagal pada S14. |
+| N7 | Sertifikat tidak valid sampai `T_dns + 60 menit`, atau 5xx pada smoke. |
+| N8 | MX/SPF/DKIM berubah atau email Hostinger terganggu (S17). |
+| N9 | "GO CUTOVER" tidak diketik pemilik, atau Sehan tidak hadir (langkah 29-35 tidak dimulai). |
 
-**GO-B (GO dengan Plan B):** bila satu-satunya kegagalan adalah login varian 1 (S5), jalur reset OTP (S8) lulus, dan PEMILIK secara eksplisit memilih melanjutkan. Efeknya: 11 user harus memakai "Lupa password" setelah buka (§9.3). Tanpa pilihan eksplisit PEMILIK, kegagalan S5 = NO-GO.
+**GO-B (GO dengan Plan B):** satu-satunya kegagalan adalah login varian 1 (S5), reset OTP (S8) lulus, dan PEM memilih lanjut secara eksplisit (K11). Efek: 11 user memakai "Lupa password" (§10).
 
 ## 9. Rollback
 
-### 9.1 Rollback A: sebelum akses dibuka (sebelum langkah 44 selesai)
+Rollback tidak mengembalikan ke Appwrite (tidak ada). Rollback = **kembalikan record DNS ke snapshot zona Hostinger (§6) dan batalkan publish**. Data di Supabase prod **tidak dihapus** oleh rollback.
 
-Berlaku selama maintenance masih aktif. **Tidak ada tulis user di Supabase prod** (publik 503; Appwrite beku selama jendela), jadi tidak ada data user yang hilang dan Appwrite tetap sumber kebenaran.
+### R-A. Sebelum langkah 29 (belum ada efek publik)
 
-> Catatan urutan: DNS apex dan `www` sudah dipindah di awal jendela (langkah 28), jadi rollback A mencakup mengembalikan DNS. Alasannya ada di §1 butir 2: halaman maintenance hanya bisa disajikan oleh deploy Netlify baru, sehingga DNS harus menunjuk Netlify sejak awal jendela. Kalau DNS belum dipindah saat NO-GO (kegagalan sebelum langkah 28), langkah A3 dilewati.
+Berhenti. Situs lama tidak tersentuh. Perbaiki lalu ulangi dari langkah yang gagal. Data prod yang sudah dimuat idempoten; muat ulang tanpa `--require-empty` bila perlu. `reset-target --target prod` **tidak ada** dan tidak dibuat; bila data prod rusak, pilihan PEM: pulihkan dari dump manual (langkah 23) atau buat project baru (ref berubah, perbarui dokumen/env). **Jangan** `supabase db reset --linked`.
 
-| No | Langkah | Aksi | Pemilik |
-|---|---|---|---|
-| A1 | Putuskan NO-GO | Catat jam dan alasan di `progress/fase-10.md`. Biarkan maintenance aktif selama langkah balik. | PEMILIK |
-| A2 | Hentikan skrip | Hentikan skrip yang berjalan (exit 130 aman). Tidak ada tindakan ke Appwrite. | ENGINEER |
-| A3 | Kembalikan DNS | Appwrite Console > Domains > marketiv.id: kembalikan apex, `www`, dan `admin` (bila sudah diubah) ke **nilai lama dari catatan langkah 13**. TTL tetap 300. Verifikasi `dig +short` sama dengan catatan lama di `@1.1.1.1` dan `@8.8.8.8`. | PEMILIK |
-| A4 | Unfreeze Appwrite | Console project prod: tambahkan kembali **semua** platform Web sesuai catatan langkah 13; aktifkan kembali Function dan metode Auth yang dimatikan. | PEMILIK |
-| A5 | Kembalikan Midtrans | Bila langkah 41 sudah dilakukan: Notification URL = URL lama (catatan langkah 13). | PEMILIK |
-| A6 | Verifikasi app lama | Login akun uji di app lama; baca data; satu aksi tulis kecil lalu bersihkan. `node export-appwrite.ts --appwrite prod --target local --kind test --dry-run`: total = total sebelum freeze. | ENGINEER |
-| A7 | Supabase prod | **Biarkan.** Data hasil load tidak dipakai. Cron prod tetap **nonaktif** (A.5) supaya `auto_approve_orders` dan lainnya tidak bekerja pada data yang tidak dipakai. Netlify: D1 tetap dipublish (maintenance on) tidak mengganggu, karena DNS tidak menunjuknya. | ENGINEER |
-| A8 | Komunikasi | Kabari user bahwa sistem lama berjalan normal dan jadwal ulang akan diumumkan. | PEMILIK |
-| A9 | Ulangan | Cutover berikutnya: run baru (`--run-id` baru); load idempoten, jadi **tidak perlu** mengosongkan prod. `--require-empty` **jangan** dipakai karena target tidak kosong. Reset prod bukan bagian dari rollback (merusak migration dan auth); hindari. Kemampuan `reset-target --target prod` hanya bila PEMILIK memutuskan membangunnya (§5.2). | ENGINEER |
+### R-B. Setelah langkah 29, belum ada pengguna nyata yang menulis (smoke test saja)
 
-Waktu rollback A: `TBD-GLADI` (§4; dominan TTL 300 detik + unfreeze).
+| No | Aksi | Siapa |
+|---|---|---|
+| B1 | Putuskan NO-GO; catat jam dan alasan. | PEM |
+| B2 | hPanel > DNS: kembalikan `ALIAS @` ke `marketiv.id.cdn.hstgr.net` (TTL 300), `CNAME www` ke `www.marketiv.id.cdn.hstgr.net` (TTL 300), **hapus** `CNAME admin` (sebelumnya NXDOMAIN). Bandingkan seluruh zona dengan §6; SEH pemeriksa kedua. | PEM + SEH |
+| B3 | `dig +short` apex dan `www` pada `@1.1.1.1` dan `@8.8.8.8` = nilai snapshot; MX/TXT tidak berubah. | SUB |
+| B4 | **Batalkan publish**: kedua site Netlify, Visitor access kembali ke login tim Netlify (site tidak publik lagi; X1 dibalik). Bila ada deploy produksi sebelumnya, boleh *Publish deploy* yang lama atau *Lock publishing*. Auto publishing tetap mati. | PEM |
+| B5 | Midtrans Notification URL kembali ke nilai lama (catatan langkah 9). | PEM |
+| B6 | Supabase prod: **dibiarkan**. Bersihkan data uji smoke (akun/berkas uji). Cron boleh tetap aktif (data uang nol). | SUB |
+| B7 | Verifikasi situs lama menjawab seperti sebelum go-live (catatan: backend situs lama tidak dijamin berfungsi karena Appwrite hilang; rollback mengembalikan keadaan awal, bukan layanan yang sehat). | SUB |
 
-### 9.2 Pencegahan
+Waktu balik: ubah record ≈ 5-10 menit manusia + propagasi TTL 300 detik (≈ 5-10 menit) ≈ 10-20 menit (estimasi; resolver yang mengabaikan TTL bisa lebih lama).
 
-Jangan membuka akses (langkah 44) sebelum smoke S1-S19 dan keputusan GO tercatat. Semua rollback yang murah terjadi sebelum langkah 44.
+### R-C. Setelah ada pengguna nyata menulis
 
-### 9.3 Plan B: reset password paksa (hash varian 1)
+Rollback DNS masih mungkin secara teknis, tetapi tulisan pengguna (daftar, campaign, chat, uang) ada di Supabase dan tidak terlihat oleh situs lama; selain itu kondisi situs lama tidak dijamin. Default = **roll-forward** (perbaiki di Supabase/Netlify, hotfix). Rollback hanya oleh PEM untuk masalah fatal (login massal gagal tak tertolong reset OTP, data korup terbukti, ketidakcocokan keuangan, kebocoran keamanan). Bila dilakukan: B1-B7, **ditambah** snapshot dulu (dump manual terenkripsi) dan jangan hapus apa pun di Supabase; pengguna dikabari bahwa aktivitas sejak T_buka tidak terlihat sementara.
 
-Dipakai bila login hash `m=65536,t=4,p=3` gagal (S5) dan PEMILIK memilih GO-B, atau bila login gagal massal terdeteksi setelah buka (langkah 46).
+## 10. Plan B: reset password paksa (hash varian 1)
 
-1. Jalur pemulihan = alur OTP reset Fase 4 (`completePasswordRecovery` / OTP; sesi dicabut setelah reset). Tidak butuh perubahan data: user varian 1 yang tidak bisa login tinggal memakai "Lupa password".
-2. Kirim email pengumuman ke 11 akun varian 1 (daftar ID dari ENGINEER, alamat dari export di mesin operator): "Demi keamanan, atur ulang password melalui Lupa password." Siapkan teks sebelum T (langkah 19).
-3. Bila ingin menghindari hash yang tidak bisa diverifikasi tersisa di `auth.users`: ulangi `import-users --no-passwords` hanya untuk user yang bersangkutan (perilaku persis per README skrip). Bukan syarat.
-4. Tangkap di `progress/fase-10.md`: jumlah user terdampak dan berapa yang sudah reset (log Supabase Auth).
+Dipakai bila login hash `m=65536,t=4,p=3` gagal (S5) dan PEM memilih GO-B, atau login gagal massal terdeteksi (langkah 35).
 
-## 10. Rollback B: setelah akses dibuka
+1. Jalur pemulihan = alur OTP reset Fase 4 ("Lupa password"; sesi dicabut setelah reset). Tidak butuh perubahan data.
+2. Kirim email ke 11 akun varian 1 (daftar ID dari SUB; alamat dari backup di mesin operator): "Demi keamanan, atur ulang password melalui Lupa password." Siapkan teks sebelum T0.
+3. Opsional: ulangi `import-users --no-passwords` hanya untuk user yang bersangkutan (perilaku persis per `scripts/migration/README.md`). Bukan syarat.
+4. Catat jumlah terdampak dan yang sudah reset (log Supabase Auth) di `progress/fase-10.md`.
 
-**Keputusan (kebijakan):**
+Catatan: pada gladi staging, kedua varian lulus login dengan akun sintetis; Plan B hanya cadangan bila akun nyata gagal.
 
-- **Siapa:** hanya PEMILIK.
-- **Kapan:** hanya untuk masalah fatal yang tidak bisa diperbaiki maju: login massal gagal yang tidak tertolong reset OTP (SMTP/Auth rusak), data korup atau hilang yang terbukti, ketidakcocokan keuangan, kebocoran keamanan (mis. bypass role), atau Netlify/Supabase tidak pulih.
-- **Batas waktu: 24 jam sejak `T_buka`.** Setelah itu rollback B **tertutup** (langkah 49): hanya roll-forward.
-- **Syarat uang:** hanya boleh bila **tidak ada uang bergerak** sejak `T_buka`: `select count(*) from public.payments where status = 'paid' and created_at >= '<T_buka>';` = 0, dan `public.withdrawals`, `public.escrows` baru juga nol. Bila ada uang bergerak: **dilarang** rollback B (uang sudah pindah di Midtrans dan ledger Supabase); pilih roll-forward.
-- **Syarat Appwrite:** project Appwrite masih ada dan tidak di-pause (PEMILIK cek dan unpause bila perlu; waktunya masuk estimasi).
+## 11. Prosedur hapus dump (T+30)
 
-**Nasib data tulis baru di Supabase (keputusan): DIBUANG, tidak diekspor balik ke Appwrite.** Alasan: tidak ada tooling Supabase ke Appwrite, plan Free Appwrite sudah kehilangan Function/bucket, dan jumlah user kecil (15). User yang bertindak sejak `T_buka` (daftar baru, campaign, chat) dihubungi PEMILIK untuk mengulang. Snapshot sebagai bukti dan referensi: backup manual + `COPY` baris dengan `created_at`/`updated_at >= T_buka`, disimpan **terenkripsi** dan dihapus bersama dump di langkah 54.
+Semua yang berisi PII atau hash password: `$MIGRATION_DATA_ROOT/<run-id>/` (`rehearsal1`, `rehearsal2`, `cutover`), klaster PG lokal (`pgdata-local*`, `pgtap-out`), hasil dekripsi arsip, salinan backup manual yang diunduh, **folder backup asli `~/Downloads/backup_marketiv`** (X3; arsip terenkripsi `~/migration-data/archives/backup_marketiv-20261031.tar.age` dipertahankan sesuai keputusan masa simpan K7), dan data prod yang dimuat ke **Supabase staging** saat gladi (sudah dikosongkan setelah gladi 3; verifikasi ulang).
 
-| No | Langkah | Aksi | Pemilik |
-|---|---|---|---|
-| B1 | Putuskan dan catat | Jam, alasan, hitungan uang (syarat di atas). | PEMILIK |
-| B2 | Maintenance on | Site user: **Publish deploy D1** (instan). | PEMILIK |
-| B3 | Snapshot | Picu backup manual (langkah 39 caranya) dan ekspor baris baru sejak `T_buka` (terenkripsi `age`). | ENGINEER |
-| B4 | DNS kembali | Seperti A3 (apex, `www`, `admin`). | PEMILIK |
-| B5 | Unfreeze Appwrite | Seperti A4. | PEMILIK |
-| B6 | Midtrans | Notification URL = URL lama. | PEMILIK |
-| B7 | Verifikasi dan komunikasi | Seperti A6 dan A8, ditambah penjelasan bahwa aktivitas sejak `T_buka` hilang. | ENGINEER + PEMILIK |
-
-## 11. Prosedur hapus dump (cutover + 30 hari)
-
-Semua yang berisi PII atau hash password: `$MIGRATION_DATA_ROOT/<run-id>/` untuk run `rehearsal1`, `rehearsal2`, `cutover`, `cutover-archive`; klaster PG lokal (`pgdata-local*`, `pgtap-out`); arsip `.tar.age` yang tidak lagi dipakai; salinan backup manual yang diunduh; ekspor `COPY` rollback B; data prod yang dimuat ke **Supabase staging** saat gladi (berisi email dan hash user nyata).
-
-1. **Prasyarat:** arsip akhir Appwrite terenkripsi terverifikasi (langkah 53) dan keputusan masa simpan arsip (PEMILIK). Selesaikan T+30 setelah `T_buka`, bukan sebelum.
-2. **Daftar dulu:** `find "$MIGRATION_DATA_ROOT" -mindepth 1 -maxdepth 1 -printf '%f %TY-%Tm-%Td\n' > <daftar-sebelum.txt>` (nama folder dan tanggal saja, tanpa isi). Simpan di `progress/fase-10.md`.
-3. **Hapus berkas:** `find "$MIGRATION_DATA_ROOT" -type f -exec shred -u -n 1 {} +` lalu `rm -rf "$MIGRATION_DATA_ROOT"/*-rehearsal* "$MIGRATION_DATA_ROOT"/*-cutover-*` dan klaster PG lokal. **Catatan:** `shred` tidak andal di SSD, btrfs, ZFS, atau disk ber-snapshot. Andalkan enkripsi disk penuh (LUKS) dan hapus kunci/arsip terenkripsi (crypto-erase); `rm` biasa sudah memenuhi syarat bila disk terenkripsi.
-4. **Staging:** kosongkan data prod dari Supabase staging dengan `node reset-target.ts --target staging --confirm-ref "$SUPABASE_STAGING_REF"` (disediakan Fase 9), lalu muat ulang fixture sintetis bila QA masih butuh.
-5. **Artifact backup GitHub Actions:** terenkripsi dan kedaluwarsa otomatis (retensi <= 30 hari); catat bahwa tidak ada plaintext di runner.
-6. **Bukti** (tanpa isi data) di `progress/fase-10.md`: tanggal, daftar run-id yang dihapus, metode (shred+rm / crypto-erase), `find "$MIGRATION_DATA_ROOT" -type f \| wc -l` = 0, tanda tangan PEMILIK (nama + tanggal).
-7. Kunci privat `age` tetap hanya milik PEMILIK; bila arsip dibuang, kunci boleh dihancurkan sesuai keputusan masa simpan.
+1. **Prasyarat:** arsip `.tar.age` terverifikasi (dekripsi sudah lulus oleh pemilik: 58 berkas cocok manifest); keputusan masa simpan (K7); T+30 setelah T_buka.
+2. **Daftar dulu:** `find "$MIGRATION_DATA_ROOT" -mindepth 1 -maxdepth 1 -printf '%f %TY-%Tm-%Td\n'` (nama dan tanggal saja). Simpan di `progress/fase-10.md`.
+3. **Hapus berkas:** `find <target> -type f -exec shred -u -n 1 {} +` lalu `rm -rf`. `shred` tidak andal di SSD/btrfs/ZFS/snapshot: andalkan enkripsi disk penuh dan crypto-erase; `rm` biasa memenuhi syarat bila disk terenkripsi.
+4. **Staging:** verifikasi kosong dengan `node reset-target.ts --target staging --confirm-ref "$SUPABASE_STAGING_REF" --yes-wipe` bila perlu.
+5. **Artifact backup GitHub:** terenkripsi dan kedaluwarsa otomatis (retensi 30 hari).
+6. **Bukti** (tanpa isi data) di `progress/fase-10.md`: tanggal, daftar run-id, metode, `find ... -type f | wc -l` = 0, tanda tangan PEM.
+7. Kunci privat `age` tetap hanya milik PEM (lokasi disimpan pemilik; dokumen tidak mencatat path atau isi).
 
 ## Lampiran A. SQL verifikasi (SQL Editor Supabase prod; hanya baca kecuali A.5)
 
 ```sql
--- A.1 cron: harus 4 baris (auto-approve-orders, expire-stale-claims, fee-rate-flip, reconcile-release-escrow)
+-- A.1 cron: 4 baris (auto-approve-orders, expire-stale-claims, fee-rate-flip, reconcile-release-escrow)
 select jobname, schedule, active from cron.job order by jobname;
 
 -- A.2 bucket: 8 baris (avatars, creator-banners, logos, portfolios, campaign-assets; deliverables, fraud-evidence, user-files)
@@ -384,7 +366,7 @@ select id, public, file_size_limit from storage.buckets order by id;
 -- A.3 realtime: messages dan notifications
 select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1;
 
--- A.4 prod kosong sebelum load (semua nol)
+-- A.4 prod kosong sebelum muat (semua nol)
 select (select count(*) from auth.users) as auth_users,
        (select count(*) from public.users) as app_users,
        (select count(*) from public.legacy_user_map) as legacy_map,
@@ -396,14 +378,14 @@ select cron.alter_job(jobid, active := false) from cron.job
  where jobname in ('auto-approve-orders','expire-stale-claims','fee-rate-flip','reconcile-release-escrow');
 select jobname, active from cron.job order by jobname;
 
--- A.6 hitungan user dan varian hash (HANYA hitungan; jangan menampilkan hash)
+-- A.6 hitungan user dan varian hash (HANYA hitungan; jangan menampilkan hash). Harapan: 15 / 11 / 2 / 2
 select count(*) as auth_users,
        count(*) filter (where encrypted_password like '$argon2id$v=19$m=65536,t=4,p=3$%') as hash_varian_1,
        count(*) filter (where encrypted_password like '$argon2id$v=19$m=7168,t=5,p=1$%')  as hash_varian_2,
        count(*) filter (where coalesce(encrypted_password,'') = '') as tanpa_password
   from auth.users;
 
--- A.7 reject (ID dan alasan saja)
+-- A.7 reject (ID dan alasan saja). Harapan: ai_requests not_null_violation:user_id = 1, wallets wallet_user_tanpa_baris_users = 1
 select source_table, reason, count(*) from public.migration_rejects group by 1, 2 order by 1, 2;
 
 -- A.8 admin: tepat satu, ID lama = 6a8cd8c4002ecd2aac61
@@ -418,9 +400,9 @@ select count(*) as admin_di_public_users from public.users where role = 'admin';
 select * from public.finance_reconciliation where diff <> 0;
 ```
 
-## Lampiran B. Catatan keamanan
+## Lampiran B. Catatan keamanan dan sisa kata "Appwrite" yang disengaja
 
-- Tidak ada secret, kunci, atau data pribadi di dokumen ini; hanya nama variabel. Nilai hanya di password manager PEMILIK dan env mesin operator.
-- Dump export berisi PII dan hash password: di luar repo, tidak di-commit, dihapus sesuai §11.
-- API key Appwrite (read-only) dan service role Supabase hanya ada di mesin operator selama jendela; rotasi/cabut setelah T+30 (PEMILIK).
-- Tidak ada aksi produksi tanpa "ya" eksplisit PEMILIK di tiap langkah.
+- Tidak ada secret, kunci, connection string, atau data pribadi di dokumen ini; hanya nama variabel dan ID publik. Nilai hanya di password manager PEM dan env mesin operator.
+- Dump/export berisi PII dan hash password: di luar repo, tidak di-commit, dihapus sesuai §11.
+- Service role Supabase prod hanya di mesin operator selama muat dan di env Netlify/secret GitHub; rotasi atas keputusan PEM setelah T+30.
+- Kata "Appwrite" di dokumen ini sengaja hanya muncul sebagai: konteks fakta (akun hilang, backup sumber), kolom "tidak berlaku" di tabel §4, risiko terterima, env lama yang diganti (langkah 11), dan keterangan bahwa tidak ada langkah Appwrite yang tersisa. Tidak ada perintah yang menjalankan atau menyentuh Appwrite.

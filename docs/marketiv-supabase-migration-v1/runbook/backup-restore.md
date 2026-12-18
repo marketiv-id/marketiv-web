@@ -56,24 +56,24 @@ postgresql://postgres.<ref>:<PASSWORD>@aws-0-<region>.pooler.supabase.com:5432/p
   `#` -> `%23`, `%` -> `%25`). Password database dapat di-reset di Dashboard -> Project Settings -> Database.
 - Opsional (hardening, **belum diuji**): role khusus baca-saja untuk backup, supaya secret bocor tidak bisa menulis.
 
-### 3.2 Tambah ke repo `VXerys/marketiv-web`
+### 3.2 Tambah ke repo `marketiv-id/marketiv-web`
 
 GitHub -> repo -> **Settings** -> **Secrets and variables** -> **Actions**.
 
 | Nama | Tab | Nilai |
 |---|---|---|
 | `SUPABASE_DB_URL` | **Secrets** -> *New repository secret* | connection string §3.1 |
-| `BACKUP_AGE_RECIPIENT` | **Variables** -> *New repository variable* (secret juga diterima) | public key `age1...` dari §2 |
+| `BACKUP_AGE_RECIPIENT` | **Secrets** (saat ini) atau **Variables** (keduanya diterima workflow) | public key `age1...` dari §2 |
 | `SUPABASE_URL` | **Variables** (atau Secrets) | `https://<ref>.supabase.co` (hanya job `backup-storage`) |
 | `SUPABASE_SERVICE_ROLE_KEY` | **Secrets** | service role key produksi (hanya job `backup-storage`; rahasia tertinggi, jangan dibagikan) |
 
 Alternatif CLI (nilai ditanyakan lewat prompt, tidak masuk riwayat shell):
 
 ```bash
-gh secret set SUPABASE_DB_URL --repo VXerys/marketiv-web
-gh secret set SUPABASE_SERVICE_ROLE_KEY --repo VXerys/marketiv-web
-gh variable set BACKUP_AGE_RECIPIENT --repo VXerys/marketiv-web --body 'age1...'
-gh variable set SUPABASE_URL --repo VXerys/marketiv-web --body 'https://<ref>.supabase.co'
+gh secret set SUPABASE_DB_URL --repo marketiv-id/marketiv-web
+gh secret set SUPABASE_SERVICE_ROLE_KEY --repo marketiv-id/marketiv-web
+gh variable set BACKUP_AGE_RECIPIENT --repo marketiv-id/marketiv-web --body 'age1...'
+gh variable set SUPABASE_URL --repo marketiv-id/marketiv-web --body 'https://<ref>.supabase.co'
 ```
 
 Cek **Settings -> Actions -> General -> Workflow permissions** = *Read repository contents* (workflow juga meminta
@@ -107,8 +107,8 @@ Semua langkah di mesin pemilik, **di luar repo**. Private key hanya dipakai di s
 ```bash
 export PATH=$HOME/.brew/bin:$HOME/.brew/opt/postgresql@17/bin:$PATH     # pg_dump/pg_restore/psql 17 + age
 mkdir -p ~/migration-data/backups/dl && cd ~/migration-data/backups/dl
-gh run list --repo VXerys/marketiv-web --workflow backup-supabase.yml --limit 5
-gh run download <run_id> --repo VXerys/marketiv-web -n supabase-db-<run_id>
+gh run list --repo marketiv-id/marketiv-web --workflow backup-supabase.yml --limit 5
+gh run download <run_id> --repo marketiv-id/marketiv-web -n supabase-db-<run_id>
 sha256sum -c *.dump.age.sha256
 ```
 
@@ -130,7 +130,7 @@ policy dan default dapat dipulihkan. Output: jumlah baris tiap tabel `public`.
 Prosedur tertulis; dijalankan pertama kali di **staging**, bukan produksi. Periksa ulang `ref` project sebelum setiap
 perintah. Catat hasilnya di `progress/fase-09.md`.
 
-1. Pastikan staging punya skema dari `supabase/migrations/` dan datanya boleh ditimpa: `supabase db reset --linked` di project staging.
+1. Pastikan staging punya skema dari `supabase/migrations/` dan datanya boleh ditimpa: kosongkan data dengan `node scripts/migration/reset-target.ts --target staging --confirm-ref <ref-STAGING> --yes-wipe`. **Jangan** `supabase db reset --linked` (merusak migration dan Auth).
 2. Dekripsi ke folder sementara 0700 di luar repo, lalu buat daftar isi terbatas. `storage.objects` **tidak** dipulihkan
    (barisnya merujuk file yang tidak ada di Storage staging; file dipulihkan terpisah, §8):
    ```bash
@@ -148,6 +148,28 @@ perintah. Catat hasilnya di `progress/fase-09.md`.
    Jika `session_replication_role` ditolak untuk role `postgres` di staging, hentikan dan laporkan ke orkestrator (jangan ganti
    ke cara yang mematikan RLS/izin tanpa persetujuan).
 4. Bandingkan jumlah baris tiap tabel `public` staging dengan hasil §5.1 (sumber yang sama). Satu selisih = uji gagal.
+
+### 5.3 Uji dekripsi: arsip backup Appwrite 2026-10-31 dan artifact GitHub (fish) — **PEMILIK**
+
+Sumber data final migrasi dicadangkan di `~/migration-data/archives/backup_marketiv-20261031.tar.age` (age ke public key pemilik; pemilik sudah menguji dekripsi: 58 berkas cocok manifest `backup_marketiv-20261031.manifest.sha256`). Folder asli `~/Downloads/backup_marketiv` berizin 700/600 dan baru dihapus setelah muat data prod selesai atas keputusan pemilik (X3).
+Path berkas kunci privat pemilik disimpan di berkas `~/migration-data/.secrets/age-identity-path` (dokumen ini hanya menyebut nama berkas itu; jangan mencetak isi kunci ke layar, chat, atau log). Versi fish:
+
+```fish
+set D (mktemp -d); chmod 700 $D
+age -d -i (cat ~/migration-data/.secrets/age-identity-path) ~/migration-data/archives/backup_marketiv-20261031.tar.age | tar -xz -C $D
+find $D -type f | wc -l                                # harapan: 58 berkas
+# bandingkan daftar berkas dengan backup_marketiv-20261031.manifest.sha256 (README-DEKRIPSI.txt di folder arsip menjelaskan caranya)
+rm -rf $D
+```
+
+Untuk artifact GitHub (DB: `*.dump.age`; storage: `*.tar.gz.age`) pola yang sama:
+
+```fish
+age -d -i (cat ~/migration-data/.secrets/age-identity-path) ./<waktu>-prod.dump.age | pg_restore -l | head
+age -d -i (cat ~/migration-data/.secrets/age-identity-path) ./<waktu>.tar.gz.age | tar tzf - | head
+```
+
+Lulus = daftar isi terbaca. `age: error: no identity matched any of the recipients` = key tidak cocok dengan `BACKUP_AGE_RECIPIENT` saat enkripsi. Bash: ganti `(cat ...)` dengan `"$(cat ...)"` dan `set D (mktemp -d)` dengan `D=$(mktemp -d)`. Bagian "5.0 Uji dekripsi cepat" (bila sudah ada dari perubahan lain) tidak diganti oleh bagian ini.
 
 ## 6. Uji restore bulanan (dan sekali sebelum cutover) — **PEMILIK**
 
@@ -170,8 +192,8 @@ Awal tiap bulan, dan **wajib sekali sebelum cutover** (`10-cutover.md` prasyarat
   **hapus pada cutover + 30 hari** (selaras `09-migrasi-data.md` "Catatan keamanan data").
 - Hapus artifact lebih awal bila perlu (mis. kebocoran key): UI Actions -> run -> Artifacts -> hapus, atau
   ```bash
-  gh api repos/VXerys/marketiv-web/actions/artifacts --paginate -q '.artifacts[] | "\(.id) \(.name) \(.created_at)"'
-  gh api -X DELETE repos/VXerys/marketiv-web/actions/artifacts/<artifact_id>
+  gh api repos/marketiv-id/marketiv-web/actions/artifacts --paginate -q '.artifacts[] | "\(.id) \(.name) \(.created_at)"'
+  gh api -X DELETE repos/marketiv-id/marketiv-web/actions/artifacts/<artifact_id>
   ```
 - Bila private key diduga bocor: anggap **semua** artifact yang masih ada terbuka. Buat keypair baru (§2), ganti
   `BACKUP_AGE_RECIPIENT`, hapus semua artifact lama (perintah di atas), dan rotasi data sensitif yang relevan. Untuk rotasi

@@ -2,7 +2,7 @@
 
 Daftar semua env yang dibaca kode app user (`/`) dan app admin (`admin/`) setelah migrasi Supabase, tempat menyimpannya, dan status per context Netlify. Dokumen ini **tidak** berisi nilai rahasia — hanya nama, tempat, dan aturan.
 
-Diperbarui: 2026-11-26 (setelah Fase 8). Perbarui setiap kali ada env baru/dihapus.
+Diperbarui: 2026-11-26 (setelah Fase 8); bagian tooling migrasi dan checklist cutover diselaraskan 2026-12-18 (Fase 9, akun Appwrite prod hilang). Perbarui setiap kali ada env baru/dihapus.
 
 ## Cara membaca
 
@@ -116,16 +116,15 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 | Env | Rahasia | Dipakai untuk |
 |---|---|---|
 | `MIGRATION_DATA_ROOT` | – | Akar dump/export/run-dir (di luar repo, izin 0700) |
-| `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID` | – | Sumber export (prod `6a8c45ef0023ae195594`; guard menolak ID lain) |
-| `APPWRITE_API_KEY` | **Ya** | Key BACA-SAJA (scope `*.read`) untuk export; hapus di Console setelah migrasi |
-| `SUPABASE_URL` | – | Tujuan (`--target staging|local`) |
+| `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID`, `APPWRITE_API_KEY` | – / **Ya** | **Tidak dipakai lagi**: akun Appwrite prod hilang, sumber data = backup 2026-10-31 lewat `import-backup.ts` (`--backup-dir`, tanpa jaringan). Hanya relevan untuk skrip export Appwrite yang tidak akan dijalankan |
+| `SUPABASE_URL` | – | Tujuan (`--target staging|local`; saat cutover = `https://ysbarznhzltqvyzlduoo.supabase.co`) |
 | `SUPABASE_SERVICE_ROLE_KEY` | **Ya** | Admin Auth, Storage, REST (staging: kunci "secret" project staging) |
 | `SUPABASE_STAGING_REF` | – | Ref staging TERPIN untuk guard (`zwrzwkesaetzbnajjxqc`); `--confirm-ref` harus sama |
 | `SUPABASE_STAGING_DB_URL` | **Ya** | Opsional: koneksi Postgres langsung (pooler session 5432) untuk jalur cepat/transaksional |
 | `APP_ORIGIN` | – | Rewrite/cek URL file privat (`<APP_ORIGIN>/api/files/<id>/url?redirect=1`) |
 | `RECONCILE_URL_HOSTS`, `RECONCILE_SIGNED_CHECK` | – | Opsi cek URL di `reconcile.ts` |
-| `SUPABASE_PROD_*` | – | TIDAK dipakai Fase 9 (guard menolak; prod baru dibuka di Fase 10) |
-| GitHub secret `SUPABASE_DB_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`; variabel `BACKUP_AGE_RECIPIENT` | DB URL/service key **Ya** | Workflow `backup-supabase.yml` (lihat `runbook/backup-restore.md`) |
+| `SUPABASE_PROD_REF`, `SUPABASE_PROD_DB_URL` | – / **Ya** (`SUPABASE_PROD_DB_URL`) | Tujuan muat data prod saat cutover (`--target prod`): ref terpin `ysbarznhzltqvyzlduoo`; DB URL = pooler session 5432. **Tidak dipakai Fase 9** (guard menolak; `--target prod` baru aktif setelah guard-nya digabung, `10-cutover.md` langkah 10). `SUPABASE_PROD_DB_URL` dan secret lain sedang disamakan namanya oleh sub agen lain; samakan dokumen ini setelah itu digabung |
+| GitHub **secret** `SUPABASE_DB_URL` (pooler session 5432), `SUPABASE_SERVICE_ROLE_KEY`; **secret atau variable** `BACKUP_AGE_RECIPIENT` (public key age; saat ini secret); **variable** `SUPABASE_URL` (secret juga diterima workflow). Repo `marketiv-id/marketiv-web` | DB URL/service key **Ya** | Workflow `backup-supabase.yml` (lihat `runbook/backup-restore.md`). Saat cutover diarahkan ke project prod. Jadwal cron baru aktif bila workflow ada di branch default `staging` |
 
 ## Di luar env (konfigurasi yang juga perlu dicatat)
 
@@ -134,23 +133,25 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 | Supabase → Authentication → URL Configuration | Site URL + Redirect URLs | Staging: `https://migrasi-supabase--marketiv-production.netlify.app` (+3 redirect). Produksi: domain final saat cutover |
 | Supabase → Authentication → Emails / SMTP | SMTP (staging: Mailtrap sandbox), 4 template email (`supabase/templates/*`), OTP 6 digit / 900 dtk | Password SMTP rahasia — simpan di password manager |
 | Supabase → Authentication → Providers → Google | Client ID/Secret Google OAuth | Belum dikonfigurasi (wajib untuk Supabase produksi) |
+| hPanel Hostinger → Domains → DNS | Zona DNS `marketiv.id` (nameserver Hostinger `pixel`/`byte.dns-parking.com`) | Semua perubahan DNS lewat hPanel, bukan Appwrite Console. Snapshot 20 record + rollback: `10-cutover.md` §6 |
 | Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow & job `fee-rate-flip` |
 | Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
 | Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging: `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`. Produksi: domain final |
-| Netlify → Site configuration → Access & security → Visitor access | Proteksi SSO tim untuk deploy non-produksi | Saat ini aktif → webhook Midtrans ke branch deploy tertolak 401 |
+| Netlify → Site configuration → Access & security → Visitor access | Proteksi login tim Netlify | Saat ini aktif untuk **semua** context (publik 401, termasuk Production). Go-live: ubah ke non-production only (X1, `10-cutover.md` langkah 29). Webhook Midtrans ke branch deploy tertolak 401 selama aktif |
+| Netlify → Deploys → Auto publishing | Publikasi otomatis deploy produksi | Saat ini AKTIF. **Stop auto publishing sebelum merge ke `production`** (langkah 12); tetap mati sampai pemilik memutuskan (K10) |
 
 ## Checklist cutover (Fase 10) — context **Production**
 
-Isi di UI Netlify, context **Production** saja, untuk masing-masing site:
+Isi di UI Netlify, context **Production** saja, untuk masing-masing site. **Saat ini env Production masih berisi nilai Appwrite lama dan harus DIGANTI** ke Supabase prod + Midtrans production sebelum build produksi (`NEXT_PUBLIC_*` ditanam saat build). **Kunci Midtrans production lama bocor di screenshot: rotasi dulu**, jangan isi ulang kunci lama:
 
 **`marketiv-production` (app user)**
 - [ ] `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` — project Supabase **produksi**
 - [ ] `SUPABASE_SERVICE_ROLE_KEY` (secret) — project produksi
-- [ ] `MIDTRANS_SERVER_KEY` (secret), `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` — key **production**
+- [ ] `MIDTRANS_SERVER_KEY` (secret), `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` — key **production hasil rotasi** (bukan kunci lama yang bocor)
 - [ ] `MIDTRANS_IS_PRODUCTION=true`, `NEXT_PUBLIC_MIDTRANS_ENV=production`
 - [ ] `NEXT_PUBLIC_APP_ENV=production`, `NEXT_PUBLIC_ADMIN_APP_URL`, `NEXT_PUBLIC_USE_MOCK_DATA=false`
 - [ ] Kredensial AI (minimal satu penyedia)
-- [ ] Salin nilai produksi lama dari variabel global project Appwrite produksi bila berbeda dari default: `FEE_RATE`, `CURRENT_TOS_VERSION` (→ `NEXT_PUBLIC_CURRENT_TOS_VERSION`), `VIEW_VALIDATION_DELAY_HOURS`, `MINIMUM_WITHDRAW`, `WITHDRAWAL_ADVANCED_GUARDS_ENABLED`, `KYC_THRESHOLD`, `WITHDRAW_PER_DAY_LIMIT`, `WITHDRAW_COOLING_DAYS`
+- [ ] Variabel global Appwrite produksi **tidak bisa dibaca lagi** (akun hilang): pakai default di tabel di atas kecuali pemilik menyebut nilai lain (K6): `FEE_RATE`, `CURRENT_TOS_VERSION` (→ `NEXT_PUBLIC_CURRENT_TOS_VERSION`), `VIEW_VALIDATION_DELAY_HOURS`, `MINIMUM_WITHDRAW`, `WITHDRAWAL_ADVANCED_GUARDS_ENABLED`, `KYC_THRESHOLD`, `WITHDRAW_PER_DAY_LIMIT`, `WITHDRAW_COOLING_DAYS`
 - [ ] `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH=true` hanya setelah Google OAuth aktif di Supabase produksi
 - [ ] Sentry DSN/env bila dipakai
 
@@ -159,7 +160,7 @@ Isi di UI Netlify, context **Production** saja, untuk masing-masing site:
 - [ ] `NEXT_PUBLIC_USER_APP_URL`, `NEXT_PUBLIC_APP_ENV=production`
 - [ ] `NEXT_PUBLIC_VIEW_VALIDATION_DELAY_HOURS` = sama dengan `VIEW_VALIDATION_DELAY_HOURS` app user
 
-Lalu: Midtrans production Notification URL → domain final; Supabase produksi Site/Redirect URL → domain final; redeploy kedua site.
+Lalu (saat go-live): Midtrans production Notification URL → `https://marketiv.id/api/webhooks/midtrans`; Supabase produksi Site/Redirect URL → domain final; hapus env Appwrite usang di Fase 11. Urutan lengkap: [10-cutover.md](./10-cutover.md).
 
 ## Isu yang diketahui
 1. **Periode observasi views di admin tidak membaca env.** Route admin `review-submission` memanggil RPC dengan default 72 jam; `NEXT_PUBLIC_VIEW_VALIDATION_DELAY_HOURS` hanya mengubah tampilan. Selama nilainya tetap 72 tidak berdampak. Bila diubah, perbaiki route admin agar meneruskan `p_observation_hours`.
