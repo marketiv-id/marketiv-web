@@ -10,7 +10,6 @@ export const FLOW_ROUTES = {
   claimCampaign: { method: "POST", path: "/api/campaigns/:campaignId/claim" },
   unclaimCampaign: { method: "DELETE", path: "/api/campaigns/:campaignId/claim" },
   submitCampaignProof: { method: "POST", path: "/api/campaigns/:campaignId/submissions" },
-  reviewSubmission: { method: "POST", path: "/api/submissions/:submissionId/review" },
   generateCampaignBrief: { method: "POST", path: "/api/ai/brief" },
   // Rate card order
   createOffer: { method: "POST", path: "/api/offers" },
