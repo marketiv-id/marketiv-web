@@ -13,7 +13,7 @@
 # Jaminan: URL/password hanya lewat env (PG*), tidak pernah di argv; dump mentah hanya ada di folder sementara 0700 dan
 # dihapus saat keluar (termasuk saat gagal); hasil 0600; output di dalam repo ditolak.
 #
-# Isi dump: schema public, auth, storage (metadata saja, BUKAN file objek), dan supabase_migrations bila ada.
+# Isi dump: schema public, auth, private, storage (metadata saja, BUKAN file objek), dan supabase_migrations bila ada.
 # --no-owner --no-privileges: tanpa ALTER OWNER/GRANT, supaya bisa dipulihkan ke project/role lain.
 set -euo pipefail
 umask 077
@@ -55,6 +55,9 @@ psql -X -qAt -v ON_ERROR_STOP=1 -c 'select 1' >/dev/null || die "tidak bisa kone
 SCHEMA_ARGS=(--schema=public --schema=auth --schema=storage)
 HAS_MIG="$(psql -X -qAt -c "select 1 from pg_namespace where nspname = 'supabase_migrations'")"
 if [[ "$HAS_MIG" == "1" ]]; then SCHEMA_ARGS+=(--schema=supabase_migrations); fi
+# schema `private` memuat fungsi dipakai view/policy/cron (mis. private.ledger_direction); tanpa ini restore kehilangan objek.
+HAS_PRIV="$(psql -X -qAt -c "select 1 from pg_namespace where nspname = 'private'")"
+if [[ "$HAS_PRIV" == "1" ]]; then SCHEMA_ARGS+=(--schema=private); fi
 
 echo "pg_dump -Fc (schema: ${SCHEMA_ARGS[*]#--schema=}) ..." >&2
 pg_dump -Fc --no-owner --no-privileges "${SCHEMA_ARGS[@]}" -f "$WORK/dump.pgdump"

@@ -13,7 +13,7 @@ dashboard Supabase.
 
 | Apa | Seberapa sering | Isi | Cara |
 |---|---|---|---|
-| Job `backup-db` | Harian 19:17 UTC (02:17 WIB) + manual | `pg_dump -Fc` schema `public`, `auth`, `storage` (metadata saja), `supabase_migrations` bila ada; `--no-owner --no-privileges` | `pg_dump` -> cek `pg_restore --list` -> `age` -> artifact `supabase-db-<run_id>` |
+| Job `backup-db` | Harian 19:17 UTC (02:17 WIB) + manual | `pg_dump -Fc` schema `public`, `auth`, `private`, `storage` (metadata saja), `supabase_migrations` bila ada; `--no-owner --no-privileges` | `pg_dump` -> cek `pg_restore --list` -> `age` -> artifact `supabase-db-<run_id>` |
 | Job `backup-storage` | Mingguan (Senin 02:47 WIB) + manual (`include_storage`, default true) | File semua bucket + `manifest.json` | Storage REST API -> `tar` -> `age` -> artifact `supabase-storage-<run_id>` |
 
 - Retensi artifact **30 hari** (`retention-days: 30`). **RPO database 24 jam, Storage 7 hari.**
