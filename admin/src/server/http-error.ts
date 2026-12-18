@@ -21,6 +21,8 @@ export class HttpError extends Error {
     public readonly status: number,
     message: string,
     public readonly code: AdminErrorCode = codeForStatus(status),
+    /** Kode alasan mesin (opsional) supaya UI bisa membedakan penyebab 409/4xx. */
+    public readonly reason?: string,
   ) {
     super(message);
     this.name = "HttpError";
@@ -29,7 +31,10 @@ export class HttpError extends Error {
 
 export function errorResponse(err: unknown, scope?: string): NextResponse {
   if (err instanceof HttpError) {
-    return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    return NextResponse.json(
+      { error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}) },
+      { status: err.status },
+    );
   }
   console.error(`[admin-api${scope ? `.${scope}` : ""}]`, err);
   return NextResponse.json(

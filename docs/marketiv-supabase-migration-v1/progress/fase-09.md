@@ -143,6 +143,14 @@ Mulai dari `scripts/migration/README.md`. Jangan jalankan `supabase db reset --l
 - **Ledger bisa dihapus lewat `service_role`.** Migration `0037_ledger_append_only`: `service_role` hanya SELECT pada `transactions`, `payment_events`, `admin_actions` (penulisan sah lewat fungsi SECURITY DEFINER); trigger menolak perubahan kolom inti `transactions` (hanya `status`). Tes pgTAP `ledger_append_only` (9 asersi). Operator/migrasi data memakai koneksi Postgres owner dan tidak terpengaruh.
 - pgTAP: 27 berkas, 640 asersi, 0 gagal.
 
+## Refund escrow oleh Admin (M-007, opsi A, 2026-12-18)
+
+- **Keputusan pemilik: opsi A.** Aturan migration `0031` dipertahankan: refund hanya bila escrow `held` DAN validasi Admin atas deliverable TERBARU = `invalid`; refund penuh ke wallet UMKM; alasan wajib; notifikasi + audit `admin_actions` sudah di RPC. Tidak ada migration baru.
+- **Route admin** (`admin/`): `GET /api/admin/stuck-escrow-queue` (RPC `admin_stuck_escrow_queue`) dan `POST /api/admin/orders/[orderId]/refund` body `{ reason }` (RPC `admin_refund_escrow`, `requireAdmin`; `p_admin_id` dari sesi, bukan body). 400 alasan kosong/>500 atau orderId tidak valid; 403 bukan admin aktif; 404 order/escrow tidak ada; 409 escrow bukan `held` atau terbaru bukan `invalid` (respons membawa `reason`: `escrow_not_held` | `latest_not_invalid`, diambil dari `hint` RPC). Panggilan ulang pada escrow `refunded` idempoten (200, `already_refunded`).
+- **UI**: halaman `/escrow` (sidebar "Refund Escrow"): antrean escrow macet dengan state memuat/kosong/error + modal konfirmasi (alasan wajib, centang konfirmasi, peringatan tidak bisa dibatalkan). Konflik 409 menyegarkan antrean.
+- **Tipe**: `admin_refund_escrow` dan `admin_stuck_escrow_queue` ditambahkan ke `src/types/supabase.ts` dan salinannya di `admin/src/types/supabase.ts` (manual, urutan alfabet seperti hasil `db:types`).
+- **Tes**: vitest admin (route sukses/non-admin/alasan kosong/error RPC/antrean + service + util), pgTAP baru `supabase/tests/finance/admin_refund_escrow.test.sql` (29 asersi: validasi input, akses, tiga penolakan aturan, antrean, jalur sukses + notifikasi + audit, idempoten, rollback atomik, grants hanya `service_role`, rekonsiliasi).
+- **Asumsi**: semua admin aktif boleh (tanpa persetujuan dua admin/batas nominal), refund penuh tanpa pembagian ke kreator, tanpa tenggat tunggu setelah `invalid` (sesuai 0031). Refund tidak bisa dibatalkan (tidak ada RPC kebalikannya). Kreator belum punya jalur banding khusus untuk pembatalan ini.
 ## Keputusan pemilik M-010 dan M-011 (2026-12-18)
 
 - **M-010 (opsi A):** UMKM tetap tidak boleh me-review submission (admin yang memvalidasi). Kode mati dibersihkan: route user-app `/api/submissions/[submissionId]/review`, `src/server/campaign-flow/review.ts`, `reviewSubmission`/`reviewSubmissionInAppwrite` di service UMKM, entri registry route/function, dan tesnya. Route admin `/api/admin/submissions/[id]/review` tidak berubah.

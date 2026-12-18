@@ -28,6 +28,9 @@ export const ADMIN_API_ROUTES = {
   unsuspendUser: { method: "POST", path: "/api/admin/users/:userId/unsuspend" },
   verifyUserKyc: { method: "POST", path: "/api/admin/users/:userId/verify-kyc" },
   reviewAppeal: { method: "POST", path: "/api/admin/appeals/:appealId/review" },
+  // M-007 — refund escrow macet (RPC 0031; audit `admin_actions`)
+  getStuckEscrowQueue: { method: "GET", path: "/api/admin/stuck-escrow-queue" },
+  refundEscrow: { method: "POST", path: "/api/admin/orders/:orderId/refund" },
 } as const satisfies Record<string, { method: "GET" | "POST"; path: string }>;
 
 export type AdminApiName = keyof typeof ADMIN_API_ROUTES;

@@ -1865,10 +1865,15 @@ export type Database = {
           version: number;
         }[];
       };
+      admin_refund_escrow: {
+        Args: { p_admin_id: string; p_order_id: string; p_reason: string };
+        Returns: Json;
+      };
       admin_review_appeal: {
         Args: { p_admin_id: string; p_appeal_id: string; p_decision: string; p_note?: string };
         Returns: Json;
       };
+      admin_stuck_escrow_queue: { Args: never; Returns: Json };
       admin_suspend_user: {
         Args: { p_admin_id: string; p_reason: string; p_status: string; p_user_id: string };
         Returns: Json;
