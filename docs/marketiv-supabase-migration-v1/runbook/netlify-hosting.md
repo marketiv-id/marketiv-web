@@ -313,7 +313,9 @@ Dua sumber (lihat [../env-inventory.md](../env-inventory.md#lingkungan-staging-k
   - Secret, diisi pemilik: `SUPABASE_SERVICE_ROLE_KEY`, `MIDTRANS_SERVER_KEY`, `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY`, `OPENROUTER_API_KEY`, `VERTEX_AI_PRIVATE_KEY`.
   - Non-secret, sudah disalin: `OPENROUTER_MODEL`, `VERTEX_AI_CLIENT_EMAIL`, `VERTEX_AI_LOCATION`, `VERTEX_AI_MODEL`, `VERTEX_AI_PROJECT_ID`.
 
-> **PERINGATAN (situs lama `marketiv-production`, konteks branch-deploy).** `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` di konteks branch-deploy **identik dengan konteks Production** dan berformat `Mid-client-...` tanpa `SB-` (ciri kunci **production**). `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks branch-deploy bersifat secret (tidak terbaca API). Pemilik harus memastikan keduanya kunci **sandbox/staging**, bukan production, sebelum branch deploy `staging` di situs lama dipakai untuk uji bayar atau tulis data.
+> **Catatan (situs lama `marketiv-production`, konteks branch-deploy).** `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks branch-deploy situs lama bersifat secret (tidak terbaca API), jadi kesesuaian staging/sandbox tidak bisa diverifikasi lewat API. Pemilik menyatakan aman (sandbox).
+>
+> **Midtrans: awalan kunci bukan indikator.** Pemilik mengonfirmasi (2026-12-20, dari dashboard Midtrans) bahwa kunci mereka berawalan `Mid-client-` / `Mid-server-` tanpa `SB-`. Jangan menilai production atau sandbox dari awalan; pastikan kunci sandbox diambil dari dashboard Midtrans dengan environment Sandbox (Settings > Access Keys).
 
 ### 9.5 Supabase staging (ref `zwrzwkesaetzbnajjxqc`)
 
@@ -330,10 +332,43 @@ Dua sumber (lihat [../env-inventory.md](../env-inventory.md#lingkungan-staging-k
 | `umkm-uji@example.test` | umkm |
 | `kreator-uji@example.test` | creator |
 
-Dibuat auto-confirm, password acak yang tidak diketahui siapa pun; login lewat OTP email (inbox Mailtrap). **Akun admin staging belum ada.** Login admin hanya password; pemilik membuatnya sendiri: set `app_metadata.role=admin` di `auth.users` dan tambah baris `public.users` dengan role `admin` dan status `active`.
+Dibuat auto-confirm, password acak yang tidak diketahui siapa pun; masuk lewat alur lupa-password dengan OTP email (inbox Mailtrap) untuk menetapkan password, lalu login memakai email+password (OTP hanya untuk daftar dan lupa password; lihat §9.9). **Akun admin staging belum ada.** Login admin hanya password; pemilik membuatnya sendiri: set `app_metadata.role=admin` di `auth.users` dan tambah baris `public.users` dengan role `admin` dan status `active`.
 
 ### 9.7 Catatan kredit dan operasi
 
 - Netlify Free: 1 seat, 300 credits/bulan. Habis = **semua situs pause, termasuk produksi**. Situs `marketiv-staging` menambah beban credits. Karena `staging` adalah production branch situs ini, tiap deploy kemungkinan dihitung sebagai deploy produksi (15 kredit menurut §2; belum diukur), berbeda dengan branch deploy gratis di situs lain.
 - **Deploy Previews situs baru sebaiknya dimatikan** di UI bila belum.
 - Workflow "Backup Supabase" aktif di branch default; run manual 2026-12-20 sukses (`backup-db` dan `backup-storage`). Catatan: workflow itu mem-backup Supabase **PRODUKSI**, bukan staging.
+
+### 9.8 Jebakan plugin Next.js pada situs yang dibuat lewat CLI/API
+
+Situs Netlify yang dibuat lewat CLI/API (`netlify sites:create` lalu menghubungkan repo lewat API) **tidak otomatis punya plugin `@netlify/plugin-nextjs`**. Situs lama punya plugin itu lewat UI (`pinned_version` 5).
+
+- **Gejala:** deploy berstatus "ready" tetapi **semua path 404** (header `server` Netlify); deploy summary menulis "No functions deployed" / "No edge functions"; `deploy_source` = `api`.
+- **Perbaikan (dipakai 2026-12-20):** pasang plugin lewat API Netlify `POST /api/v1/sites/{site_id}/plugins` dengan body `{"package":"@netlify/plugin-nextjs","pinned_version":"5"}` (atau lewat UI Plugins), lalu deploy ulang (`createSiteBuild` dengan `clear_cache`).
+- **Efek samping yang perlu diketahui:**
+  - Menghubungkan repo lewat API otomatis memicu build pertama.
+  - Deploy Previews situs baru aktif secara bawaan (boros credits); matikan di UI bila tidak perlu.
+  - Deploy `staging` berikutnya yang hanya mengubah docs dibatalkan oleh `ignore` ("Canceled build due to no content change"). Itu **bukan kegagalan**.
+
+### 9.9 Hasil QA staging (2026-12-20)
+
+Diuji di `staging.marketiv.id` memakai Chrome (login Netlify sebagai Owner).
+
+**Lulus**
+- Halaman muka 200; `/login` termuat. Tombol Google tidak tampil karena `ENABLE_GOOGLE_OAUTH=false`.
+- Login memakai **email+password** (bukan OTP). OTP hanya untuk daftar dan lupa password.
+- Akun sintetis `umkm-uji` dan `kreator-uji` lulus: reset password via OTP (email Mailtrap "Kode reset password Marketiv", tanpa tautan), login, redirect sesuai role (`/onboarding`, lalu `/dashboard/umkm` atau `/dashboard/kreator` lewat "Lewati dulu"), modal T&C v3.1 disetujui untuk akun sintetis, logout lewat dialog di sidebar.
+- Host selalu `staging.marketiv.id`. Seluruh sumber daya hanya ke `staging.marketiv.id` dan `zwrzwkesaetzbnajjxqc.supabase.co` (0 permintaan ke Supabase produksi, Appwrite, atau `api.marketiv.id`).
+- Admin staging: halaman `/login` termuat. Belum ada akun admin; login admin hanya password dan belum diuji.
+
+**Efek samping**
+- Password kedua akun uji kini acak dan tidak diketahui; login lanjutan lewat alur lupa-password OTP.
+- Persetujuan T&C v3.1 tercatat di DB staging.
+- Inbox Mailtrap sandbox mendekati kapasitas 10 pesan.
+
+**Temuan UX (bukan blocker)**
+- Modal T&C v3.1 tidak punya tombol Keluar, sehingga shell dashboard (sidebar dan logout) tidak terender sampai disetujui.
+- "Lewati dulu" pada onboarding tidak diingat antar kunjungan.
+
+**Tidak diuji:** pembayaran Midtrans, login Google, login admin, webhook (staging Private, 401 untuk publik).
