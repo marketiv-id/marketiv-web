@@ -4,7 +4,9 @@ Runbook ini dipakai untuk memindahkan hosting app user dan admin dari Appwrite S
 
 > **Status 2026-12-18.** Runbook ini adalah riwayat Fase 1 (Appwrite masih backend) dengan bagian DNS/domain yang sudah dikoreksi. Kenyataan sekarang: nameserver `marketiv.id` = **Hostinger** (`pixel.dns-parking.com`, `byte.dns-parking.com`); record diedit di **hPanel Hostinger > Domains > DNS**, **bukan** Appwrite Console. Akun Appwrite prod hilang, jadi semua langkah Appwrite (Web Platform, custom domain API, Appwrite Sites) tidak berlaku. Situs LAMA Next.js masih live di `marketiv.id`/`www` (Hostinger hcdn, sertifikat kedaluwarsa 2026-10-28); `staging.marketiv.id` dan `finance.marketiv.id` juga masih di hosting lama dan tetap ke sana kecuali pemilik memutuskan lain. Kedua site Netlify belum punya domain kustom. Urutan go-live yang berlaku: [../10-cutover.md](../10-cutover.md) (snapshot zona 20 record di §6 dokumen itu).
 
-Keputusan pemilik 2026-11-08: domain staging memakai **branch subdomain Netlify** di bawah `marketiv.id` (`staging.marketiv.id` dan `staging.admin.marketiv.id`), bukan `marketiv-dev.my.id`. Alasannya ada di [§4](#4-kenapa-staging-pindah-ke-stagingmarketivid).
+> **Pembaruan 2026-12-20 (staging).** Bagian staging di atas dan di bawah sudah usang: `staging.marketiv.id` kini dilayani situs Netlify **baru** `marketiv-staging` (bukan hosting lama Hostinger), dan rencana `staging.admin.marketiv.id` (branch subdomain) **tidak dijalankan**. Admin staging memakai URL Netlify tanpa domain kustom. Keadaan terkini dan alasannya: [§9](#9-lingkungan-staging-keadaan-2026-12-20). Setelah cutover 2026-12-18, domain kustom produksi (`marketiv.id`, `www`, `admin`) sudah terpasang di kedua situs produksi ([../progress/fase-10.md](../progress/fase-10.md)); kalimat "kedua site belum punya domain kustom" di atas adalah kondisi sebelum cutover.
+
+Keputusan pemilik 2026-11-08 (**digantikan 2026-12-20**, lihat [§9](#9-lingkungan-staging-keadaan-2026-12-20)): domain staging memakai **branch subdomain Netlify** di bawah `marketiv.id` (`staging.marketiv.id` dan `staging.admin.marketiv.id`), bukan `marketiv-dev.my.id`. Alasan awalnya ada di [§4](#4-kenapa-staging-pindah-ke-stagingmarketivid); rencana itu tidak bisa dijalankan di plan Free dan diganti situs terpisah `marketiv-staging`.
 
 ---
 
@@ -22,10 +24,11 @@ Keputusan pemilik 2026-11-08: domain staging memakai **branch subdomain Netlify*
 | URL Netlify | `marketiv-production.netlify.app` | `marketiv-admin.netlify.app` |
 | URL branch | `staging--marketiv-production.netlify.app`, `migrasi-supabase--marketiv-production.netlify.app` | `staging--marketiv-admin.netlify.app`, `migrasi-supabase--marketiv-admin.netlify.app` |
 | Domain prod (target) | `marketiv.id` (+ `www`) | `admin.marketiv.id` |
-| Domain staging (target) | `staging.marketiv.id` | `staging.admin.marketiv.id` |
+| Domain staging (target lama, **tidak dijalankan**) | `staging.marketiv.id` | `staging.admin.marketiv.id` |
+| Staging **aktual** (2026-12-20) | `https://staging.marketiv.id` = situs terpisah `marketiv-staging` (§9); cadangan: `staging--marketiv-production.netlify.app` | `https://staging--marketiv-admin.netlify.app` (tanpa domain kustom) |
 | Appwrite API prod (usang) | `https://api.marketiv.id/v1` | `https://api-admin.marketiv.id/v1` |
-| Appwrite API staging (target) | `https://api-staging.marketiv.id/v1` | `https://api-admin-staging.marketiv.id/v1` |
-| Appwrite API staging (sekarang) | `https://api.marketiv-dev.my.id/v1` | `https://api-admin.marketiv-dev.my.id/v1` |
+| Appwrite API staging (target; usang, Appwrite hilang) | `https://api-staging.marketiv.id/v1` | `https://api-admin-staging.marketiv.id/v1` |
+| Appwrite API staging (sebelumnya; usang) | `https://api.marketiv-dev.my.id/v1` | `https://api-admin.marketiv-dev.my.id/v1` |
 
 Project Appwrite: produksi `6a8c45ef0023ae195594`, staging `69f9d45b00315cb0ec2f`. Database ID keduanya `6a4c8598001da3b0d7f0`.
 
@@ -70,6 +73,8 @@ Prinsip:
 - Variabel yang dibaca Route Handler saat runtime (secret, `SENTRY_ENVIRONMENT`) **wajib di UI** dengan scope *Functions* dan *Builds*. Function tidak bisa membaca `netlify.toml`.
 - Mengubah env apa pun butuh redeploy.
 
+> **Env staging terkini (2026-12-20):** tabel di bawah adalah foto 2026-11-08 dan masih menandai env non-produksi sebagai belum terisi (❌). Untuk situs staging baru `marketiv-staging`, `NEXT_PUBLIC_*` + Supabase staging dibaca dari blok `[context.staging.environment]` di `netlify.toml`/`admin/netlify.toml`, dan env UI yang dibutuhkan didaftar di [§9.4](#94-env-situs-marketiv-staging) dan [../env-inventory.md](../env-inventory.md#lingkungan-staging-keadaan-2026-12-20). Jangan menganggap env non-produksi sudah terisi: cek per situs dan per konteks.
+
 Status per 2026-11-08 (diperiksa lewat Netlify MCP; hanya nama yang dicatat):
 
 ### Situs user (`marketiv-production`)
@@ -113,6 +118,8 @@ Status per 2026-11-08 (diperiksa lewat Netlify MCP; hanya nama yang dicatat):
 
 ## 4. Kenapa staging pindah ke `staging.marketiv.id`
 
+> **Dikoreksi 2026-12-20.** Alasan di bawah (branch subdomain) tidak bisa dipakai di plan Free; staging akhirnya memakai situs Netlify terpisah, lihat [§9.1](#91-mengapa-situs-terpisah). Bagian ini dipertahankan sebagai riwayat keputusan 2026-11-08. Bagian Appwrite di dalamnya (cookie sesi, `api-staging.marketiv.id`) usang: backend sekarang Supabase.
+
 - Netlify Free hanya bisa memberi domain custom ke **branch deploy** lewat *branch subdomain*: `<nama-branch>.<domain utama situs>`, dengan CNAME ke `<branch>--<situs>.netlify.app`.
 - Nama lain (misalnya `marketiv-dev.my.id`) hanya bisa lewat situs Netlify terpisah, yang setiap deploy staging-nya adalah deploy produksi (15 kredit per situs). Itu tidak sesuai kuota.
 - Cookie sesi Appwrite harus first-party, jadi API harus satu domain induk dengan app. App staging di `*.marketiv.id` → API staging juga di `*.marketiv.id`: `api-staging.marketiv.id` dan `api-admin-staging.marketiv.id`. Keduanya sudah dipakai dan diuji di spec isolasi sesi.
@@ -138,11 +145,11 @@ Tanda 🧑 = dikerjakan pemilik di dashboard. Tanda 🤖 = bisa dikerjakan sesi 
 2. 🧑 **Situs user:** base directory `/` (atau kosong). Runtime = Next.js (sudah terpasang sejak situs dibuat). Build command dan publish kosong (dibaca dari `netlify.toml`).
 3. 🧑 **Branch deploys** di kedua situs → *Let me add individual branches*: `staging`, `migrasi-supabase`. Production branch tetap `production`; jangan diganti ke `staging`, karena setiap push ke `staging` akan menjadi deploy produksi (15 kredit). ✅ diatur pemilik 2026-11-08.
 4. 🧑 **Deploy Previews** di kedua situs: *Any pull request against your production branch / branch deploy branches* aktif.
-5. 🧑 **Env yang masih kosong** (§3, baris bertanda ❌): `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_ENVIRONMENT=staging` (non-prod), `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` sandbox (non-prod), `VERTEX_AI_*` dan `OPENROUTER_*` (non-prod). Simpan secret dengan opsi *Contains secret values*.
+5. 🧑 **Env yang masih kosong** (kondisi 2026-11-08; untuk staging 2026-12-20 lihat [§9.4](#94-env-situs-marketiv-staging)) (§3, baris bertanda ❌): `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_ENVIRONMENT=staging` (non-prod), `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` sandbox (non-prod), `VERTEX_AI_*` dan `OPENROUTER_*` (non-prod). Simpan secret dengan opsi *Contains secret values*.
 6. 🧑 **Visitor access.** Saat ini kedua situs memakai *Netlify team login* untuk **semua** deploy, termasuk produksi (pengunjung melihat 401). Biarkan dulu sampai langkah C.3.
 7. 🧑 Setelah langkah 1–5, Trigger deploy branch `migrasi-supabase` di kedua situs (gratis, branch deploy) dan cek build log. Branch ini sudah berisi `netlify.toml` dan fix build admin. `staging` baru bisa di-build dengan benar setelah `migrasi-supabase` di-merge ke `staging`.
 
-### B. Domain staging (riwayat; **tidak dijalankan**, lihat catatan status)
+### B. Domain staging (riwayat; **tidak dijalankan**, digantikan [§9](#9-lingkungan-staging-keadaan-2026-12-20))
 
 Prasyarat: langkah A selesai dan branch deploy `staging` hijau di kedua situs.
 
@@ -195,7 +202,7 @@ Prasyarat: smoke test staging lulus.
 
 - 🧑/🤖 **Ukur kredit** di Team → Usage pada **2026-11-15** atau 7 hari setelah domain prod pindah. Tulis pemakaian dan perkiraan bulanan di `progress/fase-01.md`.
 - ~~Matikan Appwrite Sites~~ **Tidak berlaku** (akun Appwrite hilang).
-- 🧑 Situs Node.js LAMA di Hostinger (`marketiv.id`, `www`, `staging.marketiv.id`, `finance.marketiv.id`) **masih live** dan melayani trafik karena nameserver = Hostinger (koreksi dari catatan lama yang menyebut tidak menerima trafik). `marketiv.id`/`www` beralih ke Netlify saat go-live; nasib `staging`/`finance` = keputusan pemilik (K2 di `../10-cutover.md`).
+- 🧑 Situs Node.js LAMA di Hostinger (`marketiv.id`, `www`, `staging.marketiv.id`, `finance.marketiv.id`) **masih live** dan melayani trafik karena nameserver = Hostinger (koreksi dari catatan lama yang menyebut tidak menerima trafik). `marketiv.id`/`www` beralih ke Netlify saat go-live (2026-12-18). `staging.marketiv.id` dialihkan ke situs Netlify `marketiv-staging` pada 2026-12-20 (K2 untuk `staging` terjawab, [§9](#9-lingkungan-staging-keadaan-2026-12-20)); `finance` masih keputusan pemilik. Situs lama Hostinger untuk `staging` tidak dihapus, hanya DNS-nya yang dialihkan.
 - Pemindahan nameserver **tidak perlu**: DNS sudah di Hostinger. Tidak ada langkah "salin zona ke DNS baru".
 
 ---
@@ -245,3 +252,88 @@ Isi untuk staging lalu produksi. Simpan hasil di `progress/fase-01.md`.
 | 11 | Sertifikat HTTPS valid, `www` → apex | — | |
 
 > Catatan: org Appwrite turun ke plan Free pada 2026-11-08 dan, menurut catatan pemilik, hanya tersisa 1 bucket (`campaign-assets`) dan 2 Function (`create-user-profile`, `create-user-wallet`) per project. Bila skenario 5 (avatar) atau fitur yang bergantung pada Function lain gagal, cek dulu apakah penyebabnya batas plan Appwrite, bukan hosting Netlify.
+
+---
+
+## 9. Lingkungan staging (keadaan 2026-12-20)
+
+Diverifikasi 2026-12-20. Menggantikan rencana staging di §1 (baris target), §4, dan §5.B. Tidak ada rahasia di bagian ini; nilai kunci hanya disebut sebagai nama.
+
+### 9.1 Mengapa situs terpisah
+
+Staging memakai situs Netlify **baru** `marketiv-staging`, bukan branch subdomain di `marketiv-production`. Di plan Netlify Free:
+- *Domain alias* selalu menyajikan deploy **produksi** situs itu.
+- *Branch subdomains* butuh Netlify DNS (DNS `marketiv.id` ada di Hostinger).
+- *Automatic deploy subdomains* butuh plan berbayar.
+
+> **Jangan** menambah `staging.marketiv.id` sebagai domain alias di `marketiv-production`: domain itu akan menyajikan situs **PRODUKSI**.
+
+### 9.2 Peta situs staging
+
+| | App user staging | App admin staging | Cadangan (app user) |
+|---|---|---|---|
+| Situs Netlify | `marketiv-staging` (id `8506da7b-11c3-4352-99d4-3e1660ad15dd`) | `marketiv-admin` (branch deploy `staging`) | `marketiv-production` (branch deploy `staging`) |
+| URL | `https://staging.marketiv.id` | `https://staging--marketiv-admin.netlify.app` | `https://staging--marketiv-production.netlify.app` |
+| Domain kustom | `staging.marketiv.id` (sertifikat Let's Encrypt terbit 2026-12-20, auto-renew sebelum 2027-03-20, Force HTTPS) | tidak ada | tidak ada |
+| Repo / branch | `marketiv-id/marketiv-web`, production branch = `staging` | `staging` sebagai branch deploy | `staging` sebagai branch deploy |
+| Build | base dir `/`, `npm run build`, publish `.next` | base dir `admin` | sama dengan situs produksi |
+| Branch deploys | hanya `staging` | sesuai §1 | sesuai §1 |
+| Visibilitas | **Private**, berlaku untuk "Production and previews" | Private (non-produksi) | Private (non-produksi) |
+
+Dampak visibilitas Private:
+- Pengunjung harus login tim Netlify. Di plan Free hanya Team Owner yang bisa membuka.
+- **Webhook publik (mis. Midtrans sandbox) ke URL staging kena 401** selama Private. Uji alur bayar penuh butuh visibilitas dilonggarkan atau uji terpisah.
+- URL cadangan `staging--marketiv-production.netlify.app` sama-sama 401.
+
+Konfigurasi di repo: `netlify.toml` dan `admin/netlify.toml` punya blok `[context.staging.environment]` (konteks branch mengalahkan `production` dan `branch-deploy`; perlu karena `staging` di situs `marketiv-staging` berkonteks `production`) berisi `NEXT_PUBLIC_*` staging dan Supabase staging (ref `zwrzwkesaetzbnajjxqc`). Blok ini ditambah PR #57 (merge commit `26c231b`), yang juga menyinkronkan `staging` dengan `migrasi-supabase` (143 komit). PR #55 ditutup (digantikan #57).
+
+### 9.3 DNS (Hostinger hPanel)
+
+Nameserver `byte.dns-parking.com` / `pixel.dns-parking.com`.
+
+- `staging.marketiv.id` terdaftar di hPanel sebagai **Subdomain** (tab DNS / Nameservers > Subdomains) dengan **sub-zona sendiri** yang menimpa record A/AAAA `staging` di zona utama.
+- Setelah perubahan 2026-12-20, sub-zona `staging` berisi:
+  - ALIAS `@` → `marketiv-staging.netlify.app` (TTL 300). Nilai lama: ALIAS `@` → `staging.marketiv.id.cdn.hstgr.net` (TTL 300).
+  - Tidak berubah: MX `mx1`/`mx2.hostinger.co.id`, TXT SPF, CNAME `www`, `autodiscover`, `autoconfig`, `ftp`.
+- Record A/AAAA `staging` di zona utama (`153.92.11.103`, `2a02:4780:6:1512:0:967:ff7e:4`) dibiarkan; tertimpa sub-zona.
+
+**Jebakan hPanel (jangan diulang):**
+- Dialog **Edit** pada record ALIAS menampilkan Type **kosong** ("Selected value is not valid"). Jangan tekan *Update*: itu yang menghapus ALIAS apex saat cutover 2026-12-18 ([../progress/fase-10.md](../progress/fase-10.md), Kejadian).
+- Cara aman mengganti target ALIAS: form **Add Record**, tipe **CNAME**, nama `@`, target baru. hPanel menyimpannya sebagai ALIAS dan **menimpa** ALIAS lama di tempat.
+- Setelah tiap perubahan: baca ulang semua zona dan bandingkan dengan snapshot.
+- Jangan klik *Reset DNS records* atau *Restore* di DNS history.
+
+**Rollback staging:** kembalikan target ALIAS `@` sub-zona `staging` ke `staging.marketiv.id.cdn.hstgr.net` (TTL 300), lewat cara aman di atas. Situs lama Hostinger untuk staging masih ada tetapi sertifikatnya kedaluwarsa; hanya DNS yang dialihkan, situs lamanya tidak dihapus. Snapshot sebelum perubahan: `~/.marketiv-env/work/dns-snapshot-staging-prechange-20261220.txt` (di mesin pemilik, di luar repo).
+
+### 9.4 Env situs `marketiv-staging`
+
+Dua sumber (lihat [../env-inventory.md](../env-inventory.md#lingkungan-staging-keadaan-2026-12-20)):
+- **`netlify.toml`** `[context.staging.environment]`: `NEXT_PUBLIC_*` staging dan Supabase staging (publik). Env di UI Netlify untuk `NEXT_PUBLIC_*` hanya ada di konteks Production situs **lama**, jadi konteks non-produksi bergantung pada toml.
+- **UI Netlify situs baru** (nilai staging/sandbox):
+  - Secret, diisi pemilik: `SUPABASE_SERVICE_ROLE_KEY`, `MIDTRANS_SERVER_KEY`, `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY`, `OPENROUTER_API_KEY`, `VERTEX_AI_PRIVATE_KEY`.
+  - Non-secret, sudah disalin: `OPENROUTER_MODEL`, `VERTEX_AI_CLIENT_EMAIL`, `VERTEX_AI_LOCATION`, `VERTEX_AI_MODEL`, `VERTEX_AI_PROJECT_ID`.
+
+> **PERINGATAN (situs lama `marketiv-production`, konteks branch-deploy).** `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` di konteks branch-deploy **identik dengan konteks Production** dan berformat `Mid-client-...` tanpa `SB-` (ciri kunci **production**). `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks branch-deploy bersifat secret (tidak terbaca API). Pemilik harus memastikan keduanya kunci **sandbox/staging**, bukan production, sebelum branch deploy `staging` di situs lama dipakai untuk uji bayar atau tulis data.
+
+### 9.5 Supabase staging (ref `zwrzwkesaetzbnajjxqc`)
+
+- Site URL = `https://staging.marketiv.id`.
+- Redirect URLs: `migrasi-supabase--marketiv-production.netlify.app/**`, `deploy-preview-*--marketiv-production.netlify.app/**`, `http://localhost:3000/**`, `https://staging.marketiv.id/**`, `https://staging--marketiv-admin.netlify.app/**`.
+- Provider Email (OTP 6 digit, Confirm email OFF) dan Google aktif di Supabase, tetapi `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH=false` di staging (tombol Google tidak tampil).
+- SMTP = Mailtrap sandbox (sender `no-reply@marketiv.id`): semua email staging masuk inbox Mailtrap, tidak ke pengguna nyata.
+- Google OAuth client "Marketiv Web Authentication" **dipakai bersama** produksi dan staging. Redirect URI Supabase staging sudah terdaftar; JS origin hanya `https://marketiv.id` (tidak perlu ditambah, alur lewat callback Supabase).
+
+### 9.6 Akun uji staging (sintetis)
+
+| Akun | Role |
+|---|---|
+| `umkm-uji@example.test` | umkm |
+| `kreator-uji@example.test` | creator |
+
+Dibuat auto-confirm, password acak yang tidak diketahui siapa pun; login lewat OTP email (inbox Mailtrap). **Akun admin staging belum ada.** Login admin hanya password; pemilik membuatnya sendiri: set `app_metadata.role=admin` di `auth.users` dan tambah baris `public.users` dengan role `admin` dan status `active`.
+
+### 9.7 Catatan kredit dan operasi
+
+- Netlify Free: 1 seat, 300 credits/bulan. Habis = **semua situs pause, termasuk produksi**. Situs `marketiv-staging` menambah beban credits. Karena `staging` adalah production branch situs ini, tiap deploy kemungkinan dihitung sebagai deploy produksi (15 kredit menurut §2; belum diukur), berbeda dengan branch deploy gratis di situs lain.
+- **Deploy Previews situs baru sebaiknya dimatikan** di UI bila belum.
+- Workflow "Backup Supabase" aktif di branch default; run manual 2026-12-20 sukses (`backup-db` dan `backup-storage`). Catatan: workflow itu mem-backup Supabase **PRODUKSI**, bukan staging.

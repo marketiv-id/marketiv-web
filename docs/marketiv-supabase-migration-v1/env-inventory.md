@@ -2,7 +2,7 @@
 
 Daftar semua env yang dibaca kode app user (`/`) dan app admin (`admin/`) setelah migrasi Supabase, tempat menyimpannya, dan status per context Netlify. Dokumen ini **tidak** berisi nilai rahasia — hanya nama, tempat, dan aturan.
 
-Diperbarui: 2026-11-26 (setelah Fase 8); bagian tooling migrasi dan checklist cutover diselaraskan 2026-12-18 (Fase 9, akun Appwrite prod hilang). Perbarui setiap kali ada env baru/dihapus.
+Diperbarui: 2026-11-26 (setelah Fase 8); bagian tooling migrasi dan checklist cutover diselaraskan 2026-12-18 (Fase 9, akun Appwrite prod hilang). Bagian staging diperbarui 2026-12-20 (situs `marketiv-staging`, lihat [Lingkungan staging](#lingkungan-staging-keadaan-2026-12-20)). Perbarui setiap kali ada env baru/dihapus.
 
 ## Cara membaca
 
@@ -130,15 +130,44 @@ Hanya di mesin operator (`scripts/migration/`) dan secret GitHub untuk backup. N
 
 | Di mana | Apa | Catatan |
 |---|---|---|
-| Supabase → Authentication → URL Configuration | Site URL + Redirect URLs | Staging: `https://migrasi-supabase--marketiv-production.netlify.app` (+3 redirect). Produksi: domain final saat cutover |
+| Supabase → Authentication → URL Configuration | Site URL + Redirect URLs | Staging (sejak 2026-12-20): Site URL `https://staging.marketiv.id` + 5 Redirect URL (daftar di [Lingkungan staging](#lingkungan-staging-keadaan-2026-12-20)); sebelumnya Site URL `https://migrasi-supabase--marketiv-production.netlify.app`. Produksi: domain final (`https://marketiv.id`) |
 | Supabase → Authentication → Emails / SMTP | SMTP (staging: Mailtrap sandbox), 4 template email (`supabase/templates/*`), OTP 6 digit / 900 dtk | Password SMTP rahasia — simpan di password manager |
 | Supabase → Authentication → Providers → Google | Client ID/Secret Google OAuth | Belum dikonfigurasi (wajib untuk Supabase produksi) |
 | hPanel Hostinger → Domains → DNS | Zona DNS `marketiv.id` (nameserver Hostinger `pixel`/`byte.dns-parking.com`) | Semua perubahan DNS lewat hPanel, bukan Appwrite Console. Snapshot 20 record + rollback: `10-cutover.md` §6 |
 | Supabase DB: `private.finance_settings` | `fee_rate` (0.02), `fee_flip_threshold` (1000) | Ubah lewat SQL; dipakai escrow, fee top-up campaign (`create_payment`) & job `fee-rate-flip` |
 | Supabase DB: `cron.job` | `auto-approve-orders`, `expire-stale-claims`, `expire-unattached-payments`, `fee-rate-flip`, `reconcile-release-escrow` | Dibuat oleh migration; tidak butuh env |
-| Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging: `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`. Produksi: domain final |
-| Netlify → Site configuration → Access & security → Visitor access | Proteksi login tim Netlify | Saat ini aktif untuk **semua** context (publik 401, termasuk Production). Go-live: ubah ke non-production only (X1, `10-cutover.md` langkah 29). Webhook Midtrans ke branch deploy tertolak 401 selama aktif |
+| Midtrans dashboard → Settings → Configuration | Payment Notification URL | Staging (sebelumnya): `https://migrasi-supabase--marketiv-production.netlify.app/api/webhooks/midtrans`; staging baru `https://staging.marketiv.id/api/webhooks/midtrans` hanya bisa dipakai bila visibilitas situs `marketiv-staging` dilonggarkan (Private = 401). Produksi: `https://marketiv.id/api/webhooks/midtrans` (aktif sejak cutover 2026-12-18) |
+| Netlify → Site configuration → Access & security → Visitor access | Proteksi login tim Netlify | Produksi: **non-production only** sejak cutover 2026-12-18 (X1), jadi produksi publik. Non-produksi tetap Private: situs `marketiv-staging` (Private, "Production and previews"), branch deploy dan Deploy Preview situs lain. Webhook publik ke URL yang Private tertolak 401 |
 | Netlify → Deploys → Auto publishing | Publikasi otomatis deploy produksi | Saat ini AKTIF. **Stop auto publishing sebelum merge ke `production`** (langkah 12); tetap mati sampai pemilik memutuskan (K10) |
+
+## Lingkungan staging (keadaan 2026-12-20)
+
+Peta situs, DNS, dan akun uji: [runbook/netlify-hosting.md §9](./runbook/netlify-hosting.md#9-lingkungan-staging-keadaan-2026-12-20). Di sini hanya env. Tidak ada nilai rahasia; kunci publishable boleh disebut dimask (`sb_publishable_****` dst. di `netlify.toml`).
+
+**Situs staging user = `marketiv-staging`** (production branch `staging`, jadi build berkonteks `production`). Prioritas build: konteks branch `[context.staging.environment]` mengalahkan `production` dan `branch-deploy`, jadi blok itu menyuplai semua `NEXT_PUBLIC_*` + Supabase staging. Env UI Netlify untuk `NEXT_PUBLIC_*` hanya ada di konteks Production situs **lama** (`marketiv-production`), sehingga konteks non-produksi bergantung pada `netlify.toml`. **Jangan** menganggap "env non-produksi sudah terisi": di situs baru, hanya yang tertulis di tabel di bawah.
+
+| Env | Sumber di `marketiv-staging` | Rahasia | Catatan |
+|---|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `netlify.toml` `[context.staging.environment]` | – (publishable) | Supabase staging ref `zwrzwkesaetzbnajjxqc` |
+| `NEXT_PUBLIC_APP_ENV` (`staging`), `NEXT_PUBLIC_USE_MOCK_DATA` (`false`), `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH` (`false`), `NEXT_PUBLIC_MIDTRANS_ENV` (`sandbox`), `NEXT_PUBLIC_ADMIN_APP_URL` (`https://staging--marketiv-admin.netlify.app`), `NODE_VERSION`, `NEXT_TELEMETRY_DISABLED` | `netlify.toml` `[context.staging.environment]` | – | Blok yang sama juga masih memuat env Appwrite usang (dihapus Fase 11) |
+| `SUPABASE_SERVICE_ROLE_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik; harus kunci project **staging** |
+| `MIDTRANS_SERVER_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik; harus kunci **sandbox** (`SB-Mid-server-...`) |
+| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | UI Netlify situs baru | – (publik) | Diisi pemilik; harus kunci **sandbox** (`SB-Mid-client-...`) |
+| `OPENROUTER_API_KEY`, `VERTEX_AI_PRIVATE_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik |
+| `OPENROUTER_MODEL`, `VERTEX_AI_CLIENT_EMAIL`, `VERTEX_AI_LOCATION`, `VERTEX_AI_MODEL`, `VERTEX_AI_PROJECT_ID` | UI Netlify situs baru | – | Sudah disalin |
+
+**App admin staging** = branch deploy `staging` di situs `marketiv-admin` (tanpa domain kustom, `https://staging--marketiv-admin.netlify.app`, Private). Env publiknya dari `admin/netlify.toml`: `[context.staging.environment]` (`NEXT_PUBLIC_USER_APP_URL=https://staging.marketiv.id`) memenangkan `[context.branch-deploy.environment]` (yang masih menunjuk `staging--marketiv-production.netlify.app`). `SUPABASE_SERVICE_ROLE_KEY` di situs admin tetap diisi terpisah di UI (secret).
+
+> **PERINGATAN (situs lama `marketiv-production`, konteks branch-deploy).** `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` di konteks branch-deploy identik dengan konteks Production dan berformat `Mid-client-...` tanpa `SB-` (ciri kunci **production**). `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks itu secret (tidak terbaca API). Pemilik harus memastikan itu kunci sandbox/staging, bukan production, sebelum branch deploy `staging` situs lama dipakai uji bayar atau tulis data.
+
+**Supabase staging (Authentication):**
+- Site URL = `https://staging.marketiv.id`.
+- Redirect URLs: `migrasi-supabase--marketiv-production.netlify.app/**`, `deploy-preview-*--marketiv-production.netlify.app/**`, `http://localhost:3000/**`, `https://staging.marketiv.id/**`, `https://staging--marketiv-admin.netlify.app/**`.
+- Provider Email (OTP 6 digit, Confirm email OFF) dan Google aktif, tetapi `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH=false` di staging.
+- SMTP = Mailtrap sandbox (sender `no-reply@marketiv.id`): semua email staging masuk inbox Mailtrap.
+- Google OAuth client "Marketiv Web Authentication" dipakai bersama prod dan staging; redirect URI Supabase staging sudah terdaftar, JS origin hanya `https://marketiv.id`.
+
+**Catatan lain:** workflow GitHub "Backup Supabase" mem-backup Supabase **produksi**, bukan staging. Akun admin staging belum ada (lihat [runbook §9.6](./runbook/netlify-hosting.md#96-akun-uji-staging-sintetis)). Netlify Free 300 credits/bulan: situs staging baru menambah beban; matikan Deploy Previews situs itu bila belum.
 
 ## Checklist cutover (Fase 10) — context **Production**
 
