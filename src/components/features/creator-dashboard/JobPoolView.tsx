@@ -102,7 +102,7 @@ function CampaignCard({ job, onClaim, hasClaimed = false }: CampaignCardProps) {
   const isFull       = job.usedQuota >= job.quota;
   const isNearLimit  = job.quota - job.usedQuota <= 1 && !isFull;
   const isHighReward = job.ratePerThousandViews >= 6000;
-  const slotUsedPct  = Math.min(100, Math.round((job.usedQuota / job.quota) * 100));
+  const slotUsedPct  = job.quota > 0 ? Math.min(100, Math.round((job.usedQuota / job.quota) * 100)) : 100; // quota 0 = tidak menerima klaim (M-011)
   const slotsLeft    = Math.max(0, job.quota - job.usedQuota);
   const [g1, g2]    = NICHE_GRADIENTS[job.niche] ?? NICHE_GRADIENTS.lainnya;
   const nicheLabel   = NICHE_LABELS[job.niche]   ?? "Lainnya";

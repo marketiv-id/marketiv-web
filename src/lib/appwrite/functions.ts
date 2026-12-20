@@ -10,7 +10,7 @@
  */
 import { Functions, ExecutionMethod, AppwriteException } from "appwrite";
 import { client } from "./client";
-import type { ServiceErrorCode } from "@/types/domain";
+import { FunctionExecutionError, statusToCode } from "@/lib/api/errors";
 
 export const functions = new Functions(client);
 
@@ -50,7 +50,6 @@ export const FUNCTION_IDS = {
   submitCampaignProof: "submit-campaign-proof",
   submitRatecardDeliverable: "submit-ratecard-deliverable",
   requestRatecardRevision: "request-ratecard-revision",
-  reviewSubmission: "review-submission",
   unclaimCampaign: "unclaim-campaign",
   markNotificationsRead: "mark-notifications-read",
   // ── Fix SEC-H1: guard campaign money fields (2026-08-08) ────────────────
@@ -95,31 +94,8 @@ export const FUNCTION_IDS = {
 
 export type FunctionId = (typeof FUNCTION_IDS)[keyof typeof FUNCTION_IDS];
 
-/** Error eksekusi Function dengan `code` siap dipetakan ke ServiceResult. */
-export class FunctionExecutionError extends Error {
-  readonly code: ServiceErrorCode;
-  readonly statusCode: number;
-  readonly responseCode?: string;
-
-  constructor(message: string, statusCode: number, code: ServiceErrorCode, responseCode?: string) {
-    super(message);
-    this.name = "FunctionExecutionError";
-    this.statusCode = statusCode;
-    this.code = code;
-    this.responseCode = responseCode;
-  }
-}
-
-const statusToCode = (statusCode: number): ServiceErrorCode => {
-  if (statusCode === 401) return "auth";
-  if (statusCode === 403) return "forbidden";
-  if (statusCode === 404) return "not_found";
-  // 409 = konflik yang bisa diperbaiki user (amount mismatch create-payment,
-  // kuota penuh validate-and-upload, permintaan withdrawal duplikat).
-  if (statusCode === 400 || statusCode === 409 || statusCode === 422) return "validation";
-  if (statusCode >= 500) return "server";
-  return "unknown";
-};
+// Kelas error dipakai bersama dengan `callApi()` (Route Handler Supabase).
+export { FunctionExecutionError } from "@/lib/api/errors";
 
 /**
  * Eksekusi Function secara sinkron dan parse body JSON-nya.
