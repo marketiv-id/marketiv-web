@@ -35,10 +35,10 @@ Kolom **Status** di tabel: **Wajib** = app gagal/fitur mati tanpa ini; **Opsiona
 ### Pembayaran (Midtrans)
 | Env | Rahasia | Status | Default | Disimpan di | Dipakai untuk |
 |---|---|---|---|---|---|
-| `MIDTRANS_SERVER_KEY` | **Ya** | Wajib untuk bayar | – (tanpa ini route bayar/webhook 503) | **UI Netlify**. Non-prod: key **Sandbox** (`SB-Mid-server-…`). Production: key production, hanya saat cutover | Snap, cancel, verifikasi tanda tangan webhook (`src/server/payments/*`) |
+| `MIDTRANS_SERVER_KEY` | **Ya** | Wajib untuk bayar | – (tanpa ini route bayar/webhook 503) | **UI Netlify**. Non-prod: key **Sandbox** (ambil dari dashboard Midtrans dengan environment Sandbox, Settings > Access Keys; jangan menilai dari awalan, kunci pemilik berawalan `Mid-server-` tanpa `SB-`). Production: key production, hanya saat cutover | Snap, cancel, verifikasi tanda tangan webhook (`src/server/payments/*`) |
 | `MIDTRANS_IS_PRODUCTION` | – | Opsional | `false` (sandbox) | UI Production saat cutover = `true` | Base URL API Midtrans |
 | `MIDTRANS_ENV` | – | Usang (fallback) | – | – | Fallback lama untuk `MIDTRANS_IS_PRODUCTION` |
-| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | – (publik) | Wajib untuk bayar | – | **UI Netlify** (Sandbox `SB-Mid-client-…` / production) | Snap.js di browser (`src/lib/midtrans/snap.ts`) |
+| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | – (publik) | Wajib untuk bayar | – | **UI Netlify** (Sandbox: ambil dari dashboard Midtrans environment Sandbox, Settings > Access Keys, awalan bukan indikator; atau production) | Snap.js di browser (`src/lib/midtrans/snap.ts`) |
 | `NEXT_PUBLIC_MIDTRANS_ENV` | – | Opsional | – | `netlify.toml` = `sandbox`; UI Production = `production` | Pilih script Snap sandbox/production |
 | `FEE_RATE` | – | Opsional | `0.02` | UI | **Tidak lagi dipakai jalur `create_payment`** (M-005, migration 0035): fee top-up campaign dan escrow sama-sama dari `private.finance_settings.fee_rate` (= `public.get_fee_rate()`) — lihat *Di luar env*. Sisa pemakai: tampilan komisi kreator di `src/server/creator/negotiations.ts` (display saja, tidak memindah uang) |
 
@@ -151,14 +151,14 @@ Peta situs, DNS, dan akun uji: [runbook/netlify-hosting.md §9](./runbook/netlif
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `netlify.toml` `[context.staging.environment]` | – (publishable) | Supabase staging ref `zwrzwkesaetzbnajjxqc` |
 | `NEXT_PUBLIC_APP_ENV` (`staging`), `NEXT_PUBLIC_USE_MOCK_DATA` (`false`), `NEXT_PUBLIC_ENABLE_GOOGLE_OAUTH` (`false`), `NEXT_PUBLIC_MIDTRANS_ENV` (`sandbox`), `NEXT_PUBLIC_ADMIN_APP_URL` (`https://staging--marketiv-admin.netlify.app`), `NODE_VERSION`, `NEXT_TELEMETRY_DISABLED` | `netlify.toml` `[context.staging.environment]` | – | Blok yang sama juga masih memuat env Appwrite usang (dihapus Fase 11) |
 | `SUPABASE_SERVICE_ROLE_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik; harus kunci project **staging** |
-| `MIDTRANS_SERVER_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik; harus kunci **sandbox** (`SB-Mid-server-...`) |
-| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | UI Netlify situs baru | – (publik) | Diisi pemilik; harus kunci **sandbox** (`SB-Mid-client-...`) |
+| `MIDTRANS_SERVER_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik; harus kunci **sandbox** (ambil dari dashboard Midtrans environment Sandbox, Settings > Access Keys; awalan `Mid-server-` tanpa `SB-` bukan indikator production) |
+| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | UI Netlify situs baru | – (publik) | Diisi pemilik; harus kunci **sandbox** (ambil dari dashboard Midtrans environment Sandbox, Settings > Access Keys; awalan `Mid-client-` tanpa `SB-` bukan indikator production) |
 | `OPENROUTER_API_KEY`, `VERTEX_AI_PRIVATE_KEY` | UI Netlify situs baru | **Ya** | Diisi pemilik |
 | `OPENROUTER_MODEL`, `VERTEX_AI_CLIENT_EMAIL`, `VERTEX_AI_LOCATION`, `VERTEX_AI_MODEL`, `VERTEX_AI_PROJECT_ID` | UI Netlify situs baru | – | Sudah disalin |
 
 **App admin staging** = branch deploy `staging` di situs `marketiv-admin` (tanpa domain kustom, `https://staging--marketiv-admin.netlify.app`, Private). Env publiknya dari `admin/netlify.toml`: `[context.staging.environment]` (`NEXT_PUBLIC_USER_APP_URL=https://staging.marketiv.id`) memenangkan `[context.branch-deploy.environment]` (yang masih menunjuk `staging--marketiv-production.netlify.app`). `SUPABASE_SERVICE_ROLE_KEY` di situs admin tetap diisi terpisah di UI (secret).
 
-> **PERINGATAN (situs lama `marketiv-production`, konteks branch-deploy).** `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` di konteks branch-deploy identik dengan konteks Production dan berformat `Mid-client-...` tanpa `SB-` (ciri kunci **production**). `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks itu secret (tidak terbaca API). Pemilik harus memastikan itu kunci sandbox/staging, bukan production, sebelum branch deploy `staging` situs lama dipakai uji bayar atau tulis data.
+> **Catatan (situs lama `marketiv-production`, konteks branch-deploy).** `MIDTRANS_SERVER_KEY` dan `SUPABASE_SERVICE_ROLE_KEY` di konteks branch-deploy situs lama bersifat secret (tidak terbaca API), jadi kesesuaian staging/sandbox tidak bisa diverifikasi lewat API. Pemilik menyatakan aman (sandbox). Awalan kunci Midtrans bukan indikator production atau sandbox: pemilik mengonfirmasi (2026-12-20, dari dashboard Midtrans) kunci mereka berawalan `Mid-client-` / `Mid-server-` tanpa `SB-`. Pastikan kunci sandbox diambil dari dashboard Midtrans dengan environment Sandbox (Settings > Access Keys).
 
 **Supabase staging (Authentication):**
 - Site URL = `https://staging.marketiv.id`.
