@@ -21,7 +21,7 @@ Aturan dasar: alur = muat data ke prod **sebelum** go-live (A-C), baru go-live (
 - [ ] #11 Netlify: tambah domain kustom kedua site (tanpa ubah DNS); ganti env Production ke Supabase prod + Midtrans production; kredit >= 60. PEM
 - [ ] #12 **Stop auto publishing** kedua site (sebelum #25). PEM
 - [ ] #13 Snapshot zona Hostinger (20 record) tersimpan dan cocok dengan §6; TTL apex/`www` = 300. PEM + SUB
-- [ ] #14 Backup GitHub: workflow di branch default `staging` (PR pemilik), secret mengarah ke prod. PEM
+- [ ] #14 Backup GitHub: workflow di branch default `staging` (PR pemilik), secret mengarah ke prod. PEM. _Update 2026-12-20: PR #55 ditutup, digantikan PR #57; workflow aktif di branch default, run manual sukses._
 
 ## B. Muat data ke prod (prod belum melayani trafik)
 
@@ -60,7 +60,7 @@ Aturan dasar: alur = muat data ke prod **sebelum** go-live (A-C), baru go-live (
 - [ ] #38 `T_buka + 24 jam`: catat batas rollback DNS terlewati (roll-forward). PEM
 - [ ] #39 Putuskan kapan Start auto publishing (K10). PEM
 - [ ] #40 T+14: ukur kredit Netlify. PEM
-- [ ] #41 Putuskan nasib hosting lama `staging`/`finance`/`ftp` (K2). PEM
+- [ ] #41 Putuskan nasib hosting lama `staging`/`finance`/`ftp` (K2). PEM. _Update 2026-12-20: `staging` sudah dialihkan ke Netlify `marketiv-staging` ([netlify-hosting.md §9](./netlify-hosting.md#9-lingkungan-staging-keadaan-2026-12-20)); sisa `finance`/`ftp`._
 - [ ] #42 T+30: hapus dump migrasi + folder backup asli (X3) sesuai §11; arsip `.tar.age` dipertahankan; mulai Fase 11. SUB + PEM
 
 ## Rollback cepat

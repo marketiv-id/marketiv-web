@@ -52,7 +52,7 @@ Diverifikasi 2026-12-18 (sumber: brief orkestrator; DNS publik dicek dengan `dig
 | ID | Keputusan | Default dokumen ini |
 |---|---|---|
 | K1 | Plan Supabase prod: tetap FREE atau upgrade Pro (berbayar) | FREE, dengan mitigasi backup (F7) |
-| K2 | `staging.marketiv.id` dan `finance.marketiv.id`: tetap menunjuk hosting lama, dipindah, atau dimatikan | Tetap di hosting lama |
+| K2 | `staging.marketiv.id` dan `finance.marketiv.id`: tetap menunjuk hosting lama, dipindah, atau dimatikan | Tetap di hosting lama. **Update 2026-12-20:** `staging.marketiv.id` dipindah ke situs Netlify `marketiv-staging` (DNS saja; situs lama Hostinger tidak dihapus), lihat [runbook/netlify-hosting.md §9](./runbook/netlify-hosting.md#9-lingkungan-staging-keadaan-2026-12-20). `finance` belum diputuskan |
 | K3 | Izin komersial plan FREE Supabase (belum diverifikasi dari ketentuan resmi) | Wajib terverifikasi sebelum langkah 28 |
 | K4 | Penyedia SMTP prod (record DKIM/return-path Mailtrap sudah ada di zona; SPF saat ini hanya mencakup Hostinger Mail) | Pemilik memilih; satu record SPF saja |
 | K5 | Midtrans saat go-live: production atau tetap sandbox | Production (kunci baru hasil rotasi) |
